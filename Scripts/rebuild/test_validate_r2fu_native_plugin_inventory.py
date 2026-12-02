@@ -108,6 +108,31 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
                 "Plugins/Windows/x86_64/extra.dll"
             ])
 
+    def test_main_writes_report_when_asset_root_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            expected = root / "expected.zip"
+            self.write_zip(expected, ["Plugins/Windows/x86_64/rcl.dll"])
+            report = root / "reports/inventory.json"
+
+            result = MODULE.main(
+                [
+                    "--asset-dir",
+                    str(root / "missing"),
+                    "--expected-zip",
+                    str(expected),
+                    "--expected-sha256",
+                    hashlib.sha256(expected.read_bytes()).hexdigest(),
+                    "--ros-distro",
+                    "jazzy",
+                    "--report",
+                    str(report),
+                ]
+            )
+
+            self.assertEqual(result, 1)
+            self.assertIn("Native plugin directory not found", json.loads(report.read_text(encoding="utf-8"))["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

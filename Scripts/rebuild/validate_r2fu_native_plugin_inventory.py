@@ -141,9 +141,16 @@ def main(argv: list[str] | None = None) -> int:
             ros_distro=args.ros_distro,
         )
     except InventoryError as error:
-        if error.report is not None:
-            args.report.parent.mkdir(parents=True, exist_ok=True)
-            args.report.write_text(json.dumps(error.report, indent=2) + "\n", encoding="utf-8")
+        report = error.report or {
+            "rosDistro": args.ros_distro,
+            "expectedZip": str(args.expected_zip.resolve()),
+            "assetDir": str(args.asset_dir.resolve()),
+            "expectedZipSha256": args.expected_sha256.lower(),
+            "effectivePath": os.environ.get("PATH", ""),
+            "error": str(error),
+        }
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(str(error))
         return 1
     args.report.parent.mkdir(parents=True, exist_ok=True)
