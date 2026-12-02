@@ -72,7 +72,8 @@ param(
     [string]$R2fuRoot,
     [string]$Ros2csRoot,
     [string]$RunRoot,
-    [string]$NativePluginExpectedZip
+    [string]$NativePluginExpectedZip,
+    [string]$NativePluginExpectedSha256
 )
 
 $ErrorActionPreference = "Stop"
@@ -520,6 +521,16 @@ function Invoke-AssetSanity {
     } else {
         [System.IO.Path]::GetFullPath($NativePluginExpectedZip)
     }
+    $defaultExpectedSha256 = @{
+        humble = "65e3dbe1f447330a0e0dc535574e46f4a53bbca523b01a565e0ae12262faf3fc"
+        jazzy = "c3fafe2d94420f1b471abe3557aba08c0a88c037eb6ba5af0f72182083d76cc0"
+        lyrical = "f5d75fd14e40f12f3c1983310682e67552615808c5a43d06b062d54035b212c7"
+    }[$RosDistro]
+    $expectedSha256 = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedSha256)) {
+        $defaultExpectedSha256
+    } else {
+        $NativePluginExpectedSha256
+    }
     if (Test-Path -LiteralPath $expectedZip) {
         $inventoryReport = Join-Path -Path $reportRoot -ChildPath "native_plugin_inventory.json"
         Invoke-RosCommand `
@@ -530,6 +541,7 @@ function Invoke-AssetSanity {
                 $nativePluginInventoryScript,
                 "--asset-dir", $assetRoot,
                 "--expected-zip", $expectedZip,
+                "--expected-sha256", $expectedSha256,
                 "--ros-distro", $RosDistro,
                 "--report", $inventoryReport
             )

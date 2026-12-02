@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import pathlib
 import tempfile
@@ -38,7 +39,10 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
             self.write_zip(expected, entries)
 
             report = MODULE.validate_inventory(
-                asset_dir=asset, expected_zip=expected, ros_distro="jazzy"
+                asset_dir=asset,
+                expected_zip=expected,
+                expected_sha256=hashlib.sha256(expected.read_bytes()).hexdigest(),
+                ros_distro="jazzy",
             )
 
             self.assertEqual(report["expectedNativeDllCount"], 3)
@@ -62,7 +66,10 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
 
             with self.assertRaisesRegex(MODULE.InventoryError, "forbidden"):
                 MODULE.validate_inventory(
-                    asset_dir=asset, expected_zip=expected, ros_distro="humble"
+                    asset_dir=asset,
+                    expected_zip=expected,
+                    expected_sha256=hashlib.sha256(expected.read_bytes()).hexdigest(),
+                    ros_distro="humble",
                 )
 
     def test_main_writes_report_when_inventory_fails(self) -> None:
@@ -87,6 +94,8 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
                     str(asset),
                     "--expected-zip",
                     str(expected),
+                    "--expected-sha256",
+                    hashlib.sha256(expected.read_bytes()).hexdigest(),
                     "--ros-distro",
                     "jazzy",
                     "--report",

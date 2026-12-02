@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -19,8 +20,6 @@ FORBIDDEN_PREFIXES = {
     "jazzy": ("libcrypto-1_1", "libssl-1_1"),
     "lyrical": ("libcrypto-1_1", "libssl-1_1"),
 }
-
-
 class InventoryError(RuntimeError):
     """Raised when the staged native plugin inventory is invalid."""
 
@@ -31,6 +30,14 @@ class InventoryError(RuntimeError):
 
 def normalize_relative(path: str) -> str:
     return path.replace("\\", "/").lstrip("/")
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def inventory_from_asset(asset_dir: pathlib.Path) -> dict[str, str]:
@@ -73,7 +80,7 @@ def forbidden_entries(inventory: dict[str, str], ros_distro: str) -> list[str]:
 
 
 def validate_inventory(
-    *, asset_dir: pathlib.Path, expected_zip: pathlib.Path, ros_distro: str
+    *, asset_dir: pathlib.Path, expected_zip: pathlib.Path, expected_sha256: str, ros_distro: str
 ) -> dict[str, object]:
     if ros_distro not in FORBIDDEN_PREFIXES:
         raise InventoryError(f"Unsupported ROS distro: {ros_distro}")
@@ -83,18 +90,26 @@ def validate_inventory(
     unexpected = sorted(actual_key for actual_key in actual if actual_key not in expected)
     forbidden = forbidden_entries(actual, ros_distro)
     baseline_forbidden = forbidden_entries(expected, ros_distro)
+    actual_sha256 = sha256_file(expected_zip)
     report = {
         "rosDistro": ros_distro,
         "expectedZip": str(expected_zip),
         "assetDir": str(asset_dir),
         "expectedNativeDllCount": len(expected),
         "actualNativeDllCount": len(actual),
+        "expectedZipSha256": expected_sha256.lower(),
+        "actualZipSha256": actual_sha256,
         "missing": [expected[key] for key in missing],
         "unexpected": [actual[key] for key in unexpected],
         "forbidden": forbidden,
         "baselineForbidden": baseline_forbidden,
         "effectivePath": os.environ.get("PATH", ""),
     }
+    if actual_sha256.lower() != expected_sha256.lower():
+        raise InventoryError(
+            f"Expected ZIP SHA-256 mismatch: expected {expected_sha256.lower()}, got {actual_sha256}",
+            report,
+        )
     if baseline_forbidden:
         raise InventoryError(
             f"Expected ZIP contains forbidden {ros_distro} native DLLs: {', '.join(baseline_forbidden)}",
@@ -110,6 +125,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--asset-dir", type=pathlib.Path, required=True)
     parser.add_argument("--expected-zip", type=pathlib.Path, required=True)
+    parser.add_argument("--expected-sha256", required=True)
     parser.add_argument("--ros-distro", choices=tuple(FORBIDDEN_PREFIXES), required=True)
     parser.add_argument("--report", type=pathlib.Path, required=True)
     return parser.parse_args(argv)
@@ -121,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         report = validate_inventory(
             asset_dir=args.asset_dir.resolve(),
             expected_zip=args.expected_zip.resolve(),
+            expected_sha256=args.expected_sha256,
             ros_distro=args.ros_distro,
         )
     except InventoryError as error:
