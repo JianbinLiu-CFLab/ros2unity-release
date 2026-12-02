@@ -589,6 +589,7 @@ def launch_linux_player(
         timeout=30,
     ).strip()
     command = (
+        f"if [ -f /opt/ros/{distro}/setup.bash ]; then source /opt/ros/{distro}/setup.bash; fi; "
         f"'{player_linux_path}' -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
         f"-r2fuSmokeDoneFile {shlex.quote(done_linux_path)}"
     )
@@ -671,6 +672,7 @@ def run_external_echo(
 ) -> subprocess.Popen[str]:
     if args.target == "linux":
         command_text = (
+            f"if [ -f /opt/ros/{args.ros_distro}/setup.bash ]; then source /opt/ros/{args.ros_distro}/setup.bash; fi; "
             "ros2 topic echo --once "
             + shlex.quote(topic)
             + " std_msgs/msg/String --no-daemon --spin-time 15"
