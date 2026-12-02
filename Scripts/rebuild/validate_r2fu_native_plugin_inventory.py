@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Jianbin Liu.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Validate the per-distro native Windows plugin inventory for an R2FU asset."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import zipfile
+
+
+NATIVE_ROOT = "Plugins/Windows/x86_64/"
+FORBIDDEN_PREFIXES = {
+    "humble": ("libcrypto-3", "libssl-3"),
+    "jazzy": ("libcrypto-1_1", "libssl-1_1"),
+    "lyrical": ("libcrypto-1_1", "libssl-1_1"),
+}
+
+
+class InventoryError(RuntimeError):
+    """Raised when the staged native plugin inventory is invalid."""
+
+
+def normalize_relative(path: str) -> str:
+    return path.replace("\\", "/").lstrip("/")
+
+
+def inventory_from_asset(asset_dir: pathlib.Path) -> dict[str, str]:
+    root = asset_dir / pathlib.PurePosixPath(NATIVE_ROOT)
+    if not root.is_dir():
+        raise InventoryError(f"Native plugin directory not found: {root}")
+    inventory = {}
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() == ".dll":
+            relative = normalize_relative(path.relative_to(asset_dir).as_posix())
+            inventory[relative.lower()] = relative
+    return inventory
+
+
+def inventory_from_zip(zip_path: pathlib.Path) -> dict[str, str]:
+    prefix = "Ros2ForUnity/" + NATIVE_ROOT
+    inventory = {}
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            for entry in archive.namelist():
+                normalized = normalize_relative(entry)
+                if not normalized.startswith(prefix) or not normalized.lower().endswith(".dll"):
+                    continue
+                relative = normalized[len("Ros2ForUnity/") :]
+                inventory[relative.lower()] = relative
+    except (OSError, zipfile.BadZipFile) as error:
+        raise InventoryError(f"Cannot read expected ZIP '{zip_path}': {error}") from error
+    if not inventory:
+        raise InventoryError(f"Expected ZIP has no native Windows DLL inventory: {zip_path}")
+    return inventory
+
+
+def forbidden_entries(inventory: dict[str, str], ros_distro: str) -> list[str]:
+    prefixes = FORBIDDEN_PREFIXES[ros_distro]
+    return sorted(
+        relative
+        for relative in inventory.values()
+        if any(pathlib.PurePosixPath(relative).name.lower().startswith(prefix) for prefix in prefixes)
+    )
+
+
+def validate_inventory(
+    *, asset_dir: pathlib.Path, expected_zip: pathlib.Path, ros_distro: str
+) -> dict[str, object]:
+    if ros_distro not in FORBIDDEN_PREFIXES:
+        raise InventoryError(f"Unsupported ROS distro: {ros_distro}")
+    expected = inventory_from_zip(expected_zip)
+    actual = inventory_from_asset(asset_dir)
+    missing = sorted(expected_key for expected_key in expected if expected_key not in actual)
+    unexpected = sorted(actual_key for actual_key in actual if actual_key not in expected)
+    forbidden = forbidden_entries(actual, ros_distro)
+    baseline_forbidden = forbidden_entries(expected, ros_distro)
+    if baseline_forbidden:
+        raise InventoryError(
+            f"Expected ZIP contains forbidden {ros_distro} native DLLs: {', '.join(baseline_forbidden)}"
+        )
+
+    report = {
+        "rosDistro": ros_distro,
+        "expectedZip": str(expected_zip),
+        "assetDir": str(asset_dir),
+        "expectedNativeDllCount": len(expected),
+        "actualNativeDllCount": len(actual),
+        "missing": [expected[key] for key in missing],
+        "unexpected": [actual[key] for key in unexpected],
+        "forbidden": forbidden,
+        "effectivePath": os.environ.get("PATH", ""),
+    }
+    if missing or unexpected or forbidden:
+        details = json.dumps(report, indent=2)
+        raise InventoryError(f"Native plugin inventory validation failed:\n{details}")
+    return report
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--asset-dir", type=pathlib.Path, required=True)
+    parser.add_argument("--expected-zip", type=pathlib.Path, required=True)
+    parser.add_argument("--ros-distro", choices=tuple(FORBIDDEN_PREFIXES), required=True)
+    parser.add_argument("--report", type=pathlib.Path, required=True)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        report = validate_inventory(
+            asset_dir=args.asset_dir.resolve(),
+            expected_zip=args.expected_zip.resolve(),
+            ros_distro=args.ros_distro,
+        )
+    except InventoryError as error:
+        print(str(error))
+        return 1
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

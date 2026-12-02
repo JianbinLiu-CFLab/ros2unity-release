@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import tempfile
+import unittest
+import zipfile
+
+
+SCRIPT_PATH = pathlib.Path(__file__).with_name("validate_r2fu_native_plugin_inventory.py")
+SPEC = importlib.util.spec_from_file_location("validate_r2fu_native_plugin_inventory", SCRIPT_PATH)
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError(f"Cannot load {SCRIPT_PATH}")
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+
+class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
+    def write_zip(self, path: pathlib.Path, entries: list[str]) -> None:
+        with zipfile.ZipFile(path, "w") as archive:
+            for entry in entries:
+                archive.writestr("Ros2ForUnity/" + entry, b"dll")
+
+    def test_accepts_distro_inventory_from_s0_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            asset = root / "Ros2ForUnity"
+            (asset / "Plugins/Windows/x86_64").mkdir(parents=True)
+            entries = [
+                "Plugins/Windows/x86_64/rcl.dll",
+                "Plugins/Windows/x86_64/libssl-3-x64.dll",
+                "Plugins/Windows/x86_64/libcrypto-3-x64.dll",
+            ]
+            for entry in entries:
+                (asset / pathlib.PurePosixPath(entry)).write_bytes(b"dll")
+            expected = root / "expected.zip"
+            self.write_zip(expected, entries)
+
+            report = MODULE.validate_inventory(
+                asset_dir=asset, expected_zip=expected, ros_distro="jazzy"
+            )
+
+            self.assertEqual(report["expectedNativeDllCount"], 3)
+            self.assertEqual(report["actualNativeDllCount"], 3)
+            self.assertEqual(report["unexpected"], [])
+
+    def test_rejects_forbidden_dll_planted_in_humble_asset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            asset = root / "Ros2ForUnity"
+            (asset / "Plugins/Windows/x86_64").mkdir(parents=True)
+            expected_entries = [
+                "Plugins/Windows/x86_64/rcl.dll",
+                "Plugins/Windows/x86_64/libssl-1_1-x64.dll",
+                "Plugins/Windows/x86_64/libcrypto-1_1-x64.dll",
+            ]
+            for entry in expected_entries + ["Plugins/Windows/x86_64/libcrypto-3-x64.dll"]:
+                (asset / pathlib.PurePosixPath(entry)).write_bytes(b"dll")
+            expected = root / "expected.zip"
+            self.write_zip(expected, expected_entries)
+
+            with self.assertRaisesRegex(MODULE.InventoryError, "forbidden"):
+                MODULE.validate_inventory(
+                    asset_dir=asset, expected_zip=expected, ros_distro="humble"
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

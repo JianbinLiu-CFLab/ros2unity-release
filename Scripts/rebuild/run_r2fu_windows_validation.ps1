@@ -148,6 +148,7 @@ $ros2csInstall = if ($hasExplicitRunRoot) {
 $ros2Root = Join-Path -Path $workspaceRoot -ChildPath "ros2-windows\ros2_$RosDistro"
 $overlayValidationScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\validate_ros2cs_overlay.py"
 $nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\verify_r2fu_native_plugin_bootstrap.py"
+$nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\validate_r2fu_native_plugin_inventory.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
 $pluginRoot = Join-Path -Path $assetRoot -ChildPath "Plugins"
 
@@ -512,6 +513,21 @@ function Invoke-AssetSanity {
             $missing.Add($relativePath) | Out-Null
         }
     }
+
+    $expectedZip = Join-Path -Path $workspaceRoot -ChildPath ("artifacts\ros2-for-unity\pr33-0dececb\{0}\Ros2ForUnity_{0}_standalone_windows_x86_64.zip" -f $RosDistro)
+    Require-Path -Path $expectedZip -Label "S0 expected ZIP"
+    $inventoryReport = Join-Path -Path $reportRoot -ChildPath "native_plugin_inventory.json"
+    Invoke-RosCommand `
+        -Name "native plugin inventory" `
+        -WorkingDirectory $workspaceRoot `
+        -Command @(
+            "python",
+            $nativePluginInventoryScript,
+            "--asset-dir", $assetRoot,
+            "--expected-zip", $expectedZip,
+            "--ros-distro", $RosDistro,
+            "--report", $inventoryReport
+        )
 
     $fileCount = if (Test-Path -LiteralPath $assetRoot) {
         (Get-ChildItem -LiteralPath $assetRoot -Recurse -File | Measure-Object).Count
