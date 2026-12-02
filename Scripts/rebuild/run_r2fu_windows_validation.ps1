@@ -71,7 +71,8 @@ param(
     [int]$ParallelWorkers = [System.Environment]::ProcessorCount,
     [string]$R2fuRoot,
     [string]$Ros2csRoot,
-    [string]$RunRoot
+    [string]$RunRoot,
+    [string]$NativePluginExpectedZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -514,20 +515,30 @@ function Invoke-AssetSanity {
         }
     }
 
-    $expectedZip = Join-Path -Path $workspaceRoot -ChildPath ("artifacts\ros2-for-unity\pr33-0dececb\{0}\Ros2ForUnity_{0}_standalone_windows_x86_64.zip" -f $RosDistro)
-    Require-Path -Path $expectedZip -Label "S0 expected ZIP"
-    $inventoryReport = Join-Path -Path $reportRoot -ChildPath "native_plugin_inventory.json"
-    Invoke-RosCommand `
-        -Name "native plugin inventory" `
-        -WorkingDirectory $workspaceRoot `
-        -Command @(
-            "python",
-            $nativePluginInventoryScript,
-            "--asset-dir", $assetRoot,
-            "--expected-zip", $expectedZip,
-            "--ros-distro", $RosDistro,
-            "--report", $inventoryReport
-        )
+    $expectedZip = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
+        Join-Path -Path $workspaceRoot -ChildPath ("artifacts\ros2-for-unity\pr33-0dececb\{0}\Ros2ForUnity_{0}_standalone_windows_x86_64.zip" -f $RosDistro)
+    } else {
+        [System.IO.Path]::GetFullPath($NativePluginExpectedZip)
+    }
+    if (Test-Path -LiteralPath $expectedZip) {
+        $inventoryReport = Join-Path -Path $reportRoot -ChildPath "native_plugin_inventory.json"
+        Invoke-RosCommand `
+            -Name "native plugin inventory" `
+            -WorkingDirectory $workspaceRoot `
+            -Command @(
+                "python",
+                $nativePluginInventoryScript,
+                "--asset-dir", $assetRoot,
+                "--expected-zip", $expectedZip,
+                "--ros-distro", $RosDistro,
+                "--report", $inventoryReport
+            )
+    } elseif (-not [string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
+        Require-Path -Path $expectedZip -Label "explicit native plugin baseline ZIP"
+    } else {
+        Write-Warning "Skipping native plugin inventory because the default S0 baseline ZIP is not present: $expectedZip"
+        $lines.Add("nativePluginInventory: skipped; baseline not present") | Out-Null
+    }
 
     $fileCount = if (Test-Path -LiteralPath $assetRoot) {
         (Get-ChildItem -LiteralPath $assetRoot -Recurse -File | Measure-Object).Count

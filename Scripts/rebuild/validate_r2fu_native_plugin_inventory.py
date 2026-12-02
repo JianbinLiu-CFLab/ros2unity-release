@@ -24,6 +24,10 @@ FORBIDDEN_PREFIXES = {
 class InventoryError(RuntimeError):
     """Raised when the staged native plugin inventory is invalid."""
 
+    def __init__(self, message: str, report: dict[str, object] | None = None) -> None:
+        super().__init__(message)
+        self.report = report
+
 
 def normalize_relative(path: str) -> str:
     return path.replace("\\", "/").lstrip("/")
@@ -79,11 +83,6 @@ def validate_inventory(
     unexpected = sorted(actual_key for actual_key in actual if actual_key not in expected)
     forbidden = forbidden_entries(actual, ros_distro)
     baseline_forbidden = forbidden_entries(expected, ros_distro)
-    if baseline_forbidden:
-        raise InventoryError(
-            f"Expected ZIP contains forbidden {ros_distro} native DLLs: {', '.join(baseline_forbidden)}"
-        )
-
     report = {
         "rosDistro": ros_distro,
         "expectedZip": str(expected_zip),
@@ -93,11 +92,17 @@ def validate_inventory(
         "missing": [expected[key] for key in missing],
         "unexpected": [actual[key] for key in unexpected],
         "forbidden": forbidden,
+        "baselineForbidden": baseline_forbidden,
         "effectivePath": os.environ.get("PATH", ""),
     }
+    if baseline_forbidden:
+        raise InventoryError(
+            f"Expected ZIP contains forbidden {ros_distro} native DLLs: {', '.join(baseline_forbidden)}",
+            report,
+        )
     if missing or unexpected or forbidden:
         details = json.dumps(report, indent=2)
-        raise InventoryError(f"Native plugin inventory validation failed:\n{details}")
+        raise InventoryError(f"Native plugin inventory validation failed:\n{details}", report)
     return report
 
 
@@ -119,6 +124,9 @@ def main(argv: list[str] | None = None) -> int:
             ros_distro=args.ros_distro,
         )
     except InventoryError as error:
+        if error.report is not None:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps(error.report, indent=2) + "\n", encoding="utf-8")
         print(str(error))
         return 1
     args.report.parent.mkdir(parents=True, exist_ok=True)

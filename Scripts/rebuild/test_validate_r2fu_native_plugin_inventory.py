@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import pathlib
 import tempfile
 import unittest
@@ -63,6 +64,40 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
                 MODULE.validate_inventory(
                     asset_dir=asset, expected_zip=expected, ros_distro="humble"
                 )
+
+    def test_main_writes_report_when_inventory_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            asset = root / "Ros2ForUnity"
+            (asset / "Plugins/Windows/x86_64").mkdir(parents=True)
+            (asset / "Plugins/Windows/x86_64/rcl.dll").write_bytes(b"dll")
+            expected = root / "expected.zip"
+            self.write_zip(
+                expected,
+                [
+                    "Plugins/Windows/x86_64/rcl.dll",
+                    "Plugins/Windows/x86_64/extra.dll",
+                ],
+            )
+            report = root / "reports/inventory.json"
+
+            result = MODULE.main(
+                [
+                    "--asset-dir",
+                    str(asset),
+                    "--expected-zip",
+                    str(expected),
+                    "--ros-distro",
+                    "jazzy",
+                    "--report",
+                    str(report),
+                ]
+            )
+
+            self.assertEqual(result, 1)
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["missing"], [
+                "Plugins/Windows/x86_64/extra.dll"
+            ])
 
 
 if __name__ == "__main__":
