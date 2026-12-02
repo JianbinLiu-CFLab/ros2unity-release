@@ -588,9 +588,10 @@ def launch_linux_player(
         text=True,
         timeout=30,
     ).strip()
+    ros_setup = shlex.quote(f"/opt/ros/{distro}/setup.bash")
     command = (
-        f"if [ -f /opt/ros/{distro}/setup.bash ]; then source /opt/ros/{distro}/setup.bash; fi; "
-        f"'{player_linux_path}' -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
+        f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
+        f"{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
         f"-r2fuSmokeDoneFile {shlex.quote(done_linux_path)}"
     )
     return subprocess.Popen(
@@ -671,8 +672,9 @@ def run_external_echo(
     env: dict[str, str] | None = None,
 ) -> subprocess.Popen[str]:
     if args.target == "linux":
+        ros_setup = shlex.quote(f"/opt/ros/{args.ros_distro}/setup.bash")
         command_text = (
-            f"if [ -f /opt/ros/{args.ros_distro}/setup.bash ]; then source /opt/ros/{args.ros_distro}/setup.bash; fi; "
+            f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
             "ros2 topic echo --once "
             + shlex.quote(topic)
             + " std_msgs/msg/String --no-daemon --spin-time 15"
