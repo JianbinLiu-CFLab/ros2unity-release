@@ -316,8 +316,12 @@ def unzip_artifact(artifact_zip: Path, project_root: Path, target: str) -> Path:
     require_dir(package_root, "Extracted Ros2ForUnity package")
     require_file(package_root / "Plugins" / "ros2cs_core.dll", "ros2cs_core.dll")
     require_file(package_root / "Plugins" / "std_msgs_assembly.dll", "std_msgs_assembly.dll")
-    platform = "Linux" if target == "linux" else "Windows"
-    require_file(package_root / "Plugins" / platform / "x86_64" / "rcl.dll", "rcl.dll")
+    platform_plugins = package_root / "Plugins" / ("Linux" if target == "linux" else "Windows") / "x86_64"
+    if target == "linux":
+        if not any(path.is_file() and path.name.startswith("librcl.so") for path in platform_plugins.glob("librcl.so*")):
+            raise FileNotFoundError(f"librcl.so not found under {platform_plugins}")
+    else:
+        require_file(platform_plugins / "rcl.dll", "rcl.dll")
     return package_root
 
 
