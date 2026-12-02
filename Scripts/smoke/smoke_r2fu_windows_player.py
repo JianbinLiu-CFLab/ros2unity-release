@@ -56,6 +56,7 @@ DEFAULT_JAZZY_ROOT = WORKSPACE_ROOT / "ros2-windows" / "ros2_jazzy"
 DEFAULT_LYRICAL_ROOT = WORKSPACE_ROOT / "ros2-windows" / "ros2_lyrical"
 DEFAULT_ROS2_PYTHON = DEFAULT_JAZZY_ROOT / ".pixi" / "envs" / "default" / "python.exe"
 DEFAULT_ROS2_SCRIPT = DEFAULT_JAZZY_ROOT / "Scripts" / "ros2-script.py"
+DEFAULT_WSL2_DISTRO = "Ubuntu"
 
 DISTRO_DEFAULTS = {
     "humble": {
@@ -69,6 +70,12 @@ DISTRO_DEFAULTS = {
         "ros2_python": DEFAULT_HUMBLE_ROOT / ".pixi" / "envs" / "default" / "python.exe",
         "ros2_script": DEFAULT_HUMBLE_ROOT / "Scripts" / "ros2-script.py",
         "verdict": "R2FU_HUMBLE_PLAYER_SMOKE_EXTERNAL_ECHO_PASS",
+        "linux_artifact_zip": WORKSPACE_ROOT
+        / "artifacts"
+        / "ros2-for-unity"
+        / "humble"
+        / "ubuntu_wsl2_x86_64"
+        / "Ros2ForUnity_humble_standalone_ubuntu_wsl2_x86_64.zip",
     },
     "jazzy": {
         "artifact_zip": DEFAULT_ARTIFACT_ZIP,
@@ -76,6 +83,12 @@ DISTRO_DEFAULTS = {
         "ros2_python": DEFAULT_ROS2_PYTHON,
         "ros2_script": DEFAULT_ROS2_SCRIPT,
         "verdict": "R2FU_PLAYER_SMOKE_EXTERNAL_ECHO_PASS",
+        "linux_artifact_zip": WORKSPACE_ROOT
+        / "artifacts"
+        / "ros2-for-unity"
+        / "jazzy"
+        / "ubuntu_wsl2_x86_64"
+        / "Ros2ForUnity_jazzy_standalone_ubuntu_wsl2_x86_64.zip",
     },
     "lyrical": {
         "artifact_zip": WORKSPACE_ROOT
@@ -88,6 +101,12 @@ DISTRO_DEFAULTS = {
         "ros2_python": DEFAULT_LYRICAL_ROOT / ".pixi" / "envs" / "default" / "python.exe",
         "ros2_script": DEFAULT_LYRICAL_ROOT / "Scripts" / "ros2-script.py",
         "verdict": "R2FU_LYRICAL_PLAYER_SMOKE_EXTERNAL_ECHO_PASS",
+        "linux_artifact_zip": WORKSPACE_ROOT
+        / "artifacts"
+        / "ros2-for-unity"
+        / "lyrical"
+        / "ubuntu_wsl2_x86_64"
+        / "Ros2ForUnity_lyrical_standalone_ubuntu_wsl2_x86_64.zip",
     },
 }
 
@@ -130,12 +149,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     defaults = DISTRO_DEFAULTS[args.ros_distro]
-    args.artifact_zip = args.artifact_zip or defaults["artifact_zip"]
+    args.artifact_zip = args.artifact_zip or defaults[
+        "linux_artifact_zip" if args.target == "linux" else "artifact_zip"
+    ]
     args.enter_env = args.enter_env or args.enter_jazzy or defaults["enter_env"]
     args.ros2_python = args.ros2_python or defaults["ros2_python"]
     args.ros2_script = args.ros2_script or defaults["ros2_script"]
     args.success_verdict = defaults["verdict"]
-    args.wsl2_distro = args.wsl2_distro or args.ros_distro
+    args.wsl2_distro = args.wsl2_distro or DEFAULT_WSL2_DISTRO
     return args
 
 
@@ -199,10 +220,12 @@ def unity_version(unity_editor: Path) -> str:
     return parts[-3] if len(parts) >= 3 else "unknown"
 
 
-def wsl2_ros_available(distro: str) -> bool:
+def wsl2_ros_available(wsl_distro: str, ros_distro: str) -> bool:
+    ros_setup = shlex.quote(f"/opt/ros/{ros_distro}/setup.bash")
+    command = f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; command -v ros2"
     try:
         result = subprocess.run(
-            ["wsl.exe", "-d", distro, "--", "bash", "-lc", "command -v ros2"],
+            ["wsl.exe", "-d", wsl_distro, "--", "bash", "-lc", command],
             cwd=str(WORKSPACE_ROOT),
             text=True,
             stdout=subprocess.PIPE,
@@ -285,7 +308,7 @@ def path_evidence(env: dict[str, str], ros_distro: str) -> dict[str, list[str]]:
     return {"rosLikePathEntries": ros_entries}
 
 
-def unzip_artifact(artifact_zip: Path, project_root: Path) -> Path:
+def unzip_artifact(artifact_zip: Path, project_root: Path, target: str) -> Path:
     assets_root = project_root / "Assets"
     with zipfile.ZipFile(artifact_zip) as archive:
         archive.extractall(assets_root)
@@ -293,7 +316,8 @@ def unzip_artifact(artifact_zip: Path, project_root: Path) -> Path:
     require_dir(package_root, "Extracted Ros2ForUnity package")
     require_file(package_root / "Plugins" / "ros2cs_core.dll", "ros2cs_core.dll")
     require_file(package_root / "Plugins" / "std_msgs_assembly.dll", "std_msgs_assembly.dll")
-    require_file(package_root / "Plugins" / "Windows" / "x86_64" / "rcl.dll", "rcl.dll")
+    platform = "Linux" if target == "linux" else "Windows"
+    require_file(package_root / "Plugins" / platform / "x86_64" / "rcl.dll", "rcl.dll")
     return package_root
 
 
@@ -519,13 +543,13 @@ public static class R2FUPlayerSmokeBuilder
     )
 
 
-def prepare_project(run_root: Path, artifact_zip: Path, topic: str, message: str) -> Path:
+def prepare_project(run_root: Path, artifact_zip: Path, target: str, topic: str, message: str) -> Path:
     project_root = run_root / "UnityProject"
     project_root.mkdir(parents=True, exist_ok=True)
     (project_root / "Assets").mkdir(exist_ok=True)
     (project_root / "Packages").mkdir(exist_ok=True)
     write_project_version(project_root)
-    unzip_artifact(artifact_zip, project_root)
+    unzip_artifact(artifact_zip, project_root, target)
     write_smoke_sources(project_root, topic, message)
     return project_root
 
@@ -571,31 +595,38 @@ def launch_linux_player(
     player_path: Path,
     player_log: Path,
     done_file: Path,
-    distro: str,
+    wsl_distro: str,
+    ros_distro: str,
+    rmw_implementation: str | None,
 ) -> subprocess.Popen[str]:
     player_linux_path = subprocess.check_output(
-        ["wsl.exe", "-d", distro, "--", "wslpath", "-a", "-u", str(player_path)],
+        ["wsl.exe", "-d", wsl_distro, "--", "wslpath", "-a", "-u", str(player_path)],
         text=True,
         timeout=30,
     ).strip()
     log_linux_path = subprocess.check_output(
-        ["wsl.exe", "-d", distro, "--", "wslpath", "-a", "-u", str(player_log)],
+        ["wsl.exe", "-d", wsl_distro, "--", "wslpath", "-a", "-u", str(player_log)],
         text=True,
         timeout=30,
     ).strip()
     done_linux_path = subprocess.check_output(
-        ["wsl.exe", "-d", distro, "--", "wslpath", "-a", "-u", str(done_file)],
+        ["wsl.exe", "-d", wsl_distro, "--", "wslpath", "-a", "-u", str(done_file)],
         text=True,
         timeout=30,
     ).strip()
-    ros_setup = shlex.quote(f"/opt/ros/{distro}/setup.bash")
+    ros_setup = shlex.quote(f"/opt/ros/{ros_distro}/setup.bash")
+    rmw_export = (
+        f"export RMW_IMPLEMENTATION={shlex.quote(rmw_implementation)}; "
+        if rmw_implementation
+        else ""
+    )
     command = (
         f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
-        f"{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
+        f"{rmw_export}{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
         f"-r2fuSmokeDoneFile {shlex.quote(done_linux_path)}"
     )
     return subprocess.Popen(
-        ["wsl.exe", "-d", distro, "--", "bash", "-lc", command],
+        ["wsl.exe", "-d", wsl_distro, "--", "bash", "-lc", command],
         cwd=str(WORKSPACE_ROOT),
         text=True,
         stdout=subprocess.DEVNULL,
@@ -675,12 +706,15 @@ def run_external_echo(
         ros_setup = shlex.quote(f"/opt/ros/{args.ros_distro}/setup.bash")
         command_text = (
             f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
-            "ros2 topic echo --once "
+            + (
+                f"export RMW_IMPLEMENTATION={shlex.quote(args.rmw_implementation)}; "
+                if args.rmw_implementation
+                else ""
+            )
+            + "ros2 topic echo --once "
             + shlex.quote(topic)
             + " std_msgs/msg/String --no-daemon --spin-time 15"
         )
-        if args.rmw_implementation:
-            command_text = f"RMW_IMPLEMENTATION={shlex.quote(args.rmw_implementation)} {command_text}"
         return run_bounded_to_file(
             "external ros2 topic echo",
             ["wsl.exe", "-d", args.wsl2_distro, "--", "bash", "-lc", command_text],
@@ -805,7 +839,7 @@ def main() -> int:
     player = None
     zenoh_router = None
     try:
-        project_root = prepare_project(run_root, artifact_zip, topic, payload)
+        project_root = prepare_project(run_root, artifact_zip, args.target, topic, payload)
         player_exe = (
             run_root / "Player" / "R2FUPlayerSmoke.exe"
             if args.target == "windows"
@@ -861,7 +895,7 @@ def main() -> int:
             if not wait_for_marker(zenoh_router_log, "Started Zenoh router", 120):
                 raise RuntimeError("Zenoh router did not report startup within 120s")
 
-        if args.target == "linux" and not wsl2_ros_available(args.wsl2_distro):
+        if args.target == "linux" and not wsl2_ros_available(args.wsl2_distro, args.ros_distro):
             summary["verdict"] = "R2FU_LINUX_PLAYER_UNVERIFIED_NO_ROS2"
             summary["unverifiedReason"] = f"WSL2 distro '{args.wsl2_distro}' has no discoverable ros2 executable."
             return_code = 0
@@ -872,6 +906,8 @@ def main() -> int:
                 unity_player_log,
                 done_file,
                 args.wsl2_distro,
+                args.ros_distro,
+                args.rmw_implementation,
             )
         else:
             player = launch_player(

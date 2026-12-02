@@ -22,6 +22,8 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
         self.assertEqual(args.target, "linux")
         self.assertTrue(args.no_upm)
         self.assertEqual(args.scripting_backend, "il2cpp")
+        self.assertEqual(args.wsl2_distro, "Ubuntu")
+        self.assertIn("ubuntu_wsl2_x86_64", str(args.artifact_zip))
 
     def test_generated_probe_contains_lifecycle_and_internal_pubsub_markers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
