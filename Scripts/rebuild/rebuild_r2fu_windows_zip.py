@@ -40,6 +40,7 @@ def validation_command(
     r2fu_root: pathlib.Path | None = None,
     ros2cs_root: pathlib.Path | None = None,
     run_root: pathlib.Path | None = None,
+    require_native_plugin_inventory: bool = False,
 ) -> list[str]:
     """Build the validation command, optionally targeting one isolated release workspace."""
     script = workspace_root / "Scripts" / "rebuild" / "run_r2fu_windows_validation.ps1"
@@ -67,7 +68,22 @@ def validation_command(
         command.extend(["-Ros2csRoot", str(ros2cs_root)])
     if run_root is not None:
         command.extend(["-RunRoot", str(run_root)])
+    if require_native_plugin_inventory:
+        command.append("-RequireNativePluginInventory")
     return command
+
+
+def validate_release_asset_dir(
+    *, asset_dir: pathlib.Path, r2fu_root: pathlib.Path, release_tag: str | None
+) -> None:
+    if not release_tag:
+        return
+    validated_asset_dir = (r2fu_root / "install" / "asset" / "Ros2ForUnity").resolve()
+    if asset_dir != validated_asset_dir:
+        raise RuntimeError(
+            "Release asset directory must match the validated staging directory: "
+            f"expected '{validated_asset_dir}', got '{asset_dir}'."
+        )
 
 
 def required_git_value(repo: pathlib.Path, *args: str) -> str:
@@ -167,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
     ros2cs_root = (args.ros2cs_root or packager.source_repo("ros2cs")).resolve()
     run_root = args.run_root.resolve() if args.run_root is not None else None
     asset_dir = (args.asset_dir or (r2fu_root / "install" / "asset" / "Ros2ForUnity")).resolve()
+    validate_release_asset_dir(
+        asset_dir=asset_dir,
+        r2fu_root=r2fu_root,
+        release_tag=args.release_tag,
+    )
     release_provenance = None
     if args.release_tag:
         release_provenance = validate_release_source_identity(
@@ -189,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         r2fu_root=r2fu_root,
         ros2cs_root=ros2cs_root,
         run_root=run_root,
+        require_native_plugin_inventory=bool(args.release_tag),
     )
 
     print("Running full validation before packaging:")
