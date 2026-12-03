@@ -91,6 +91,24 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
             ros_distro="jazzy", topic="/probe", rmw_implementation=None, ros_domain_id=134
         )
         self.assertIn("ROS_DOMAIN_ID=134", echo_command)
+        for name in (
+            "ROS_DISCOVERY_SERVER",
+            "ROS_AUTOMATIC_DISCOVERY_RANGE",
+            "ROS_STATIC_PEERS",
+            "ROS_LOCALHOST_ONLY",
+            "FASTRTPS_DEFAULT_PROFILES_FILE",
+            "FASTDDS_DEFAULT_PROFILES_FILE",
+            "CYCLONEDDS_URI",
+            "RMW_IMPLEMENTATION",
+        ):
+            self.assertIn(f"unset {name};", echo_command)
+        echo_with_rmw = MODULE.build_linux_echo_command(
+            ros_distro="jazzy", topic="/probe", rmw_implementation="rmw_zenoh_cpp", ros_domain_id=134
+        )
+        self.assertLess(
+            echo_with_rmw.index("unset RMW_IMPLEMENTATION;"),
+            echo_with_rmw.index("export RMW_IMPLEMENTATION=rmw_zenoh_cpp;"),
+        )
         self.assertNotIn("source /opt/ros", launch_command[-1])
 
     def test_artifact_provenance_reads_sha_from_metadata(self) -> None:

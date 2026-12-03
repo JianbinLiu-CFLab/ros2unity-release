@@ -754,11 +754,26 @@ def build_linux_echo_command(
     *, ros_distro: str, topic: str, rmw_implementation: str | None, ros_domain_id: int
 ) -> str:
     ros_setup = shlex.quote(f"/opt/ros/{ros_distro}/setup.bash")
+    unset_communication = " ".join(
+        f"unset {name};"
+        for name in (
+            "ROS_DISCOVERY_SERVER",
+            "ROS_AUTOMATIC_DISCOVERY_RANGE",
+            "ROS_STATIC_PEERS",
+            "ROS_LOCALHOST_ONLY",
+            "FASTRTPS_DEFAULT_PROFILES_FILE",
+            "FASTDDS_DEFAULT_PROFILES_FILE",
+            "CYCLONEDDS_URI",
+            "RMW_IMPLEMENTATION",
+        )
+    )
     exports = [f"export ROS_DOMAIN_ID={shlex.quote(str(ros_domain_id))};"]
     if rmw_implementation:
         exports.append(f"export RMW_IMPLEMENTATION={shlex.quote(rmw_implementation)};")
     return (
         f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
+        + unset_communication
+        + " "
         + " ".join(exports)
         + " ros2 topic echo --once "
         + shlex.quote(topic)
@@ -873,7 +888,6 @@ def main() -> int:
         "scratchRoot": str(run_root),
         "topic": topic,
         "payload": payload,
-        "rosDomainId": args.ros_domain_id,
         "rmwImplementation": args.rmw_implementation,
         "scriptingBackend": args.scripting_backend,
         "removedUnityEnv": removed_env,
@@ -884,6 +898,7 @@ def main() -> int:
     }
     if args.target == "linux":
         summary["wsl2Distro"] = args.wsl2_distro
+        summary["rosDomainId"] = args.ros_domain_id
 
     unity_editor_log = logs_root / "unity-editor-load.log"
     unity_build_log = logs_root / "unity-player-build.log"
