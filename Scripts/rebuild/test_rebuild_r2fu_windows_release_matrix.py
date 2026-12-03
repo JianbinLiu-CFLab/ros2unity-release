@@ -15,6 +15,7 @@ from unittest import mock
 
 
 SCRIPT_PATH = pathlib.Path(__file__).with_name("rebuild_r2fu_windows_release_matrix.py")
+ZIP_SCRIPT_PATH = pathlib.Path(__file__).with_name("rebuild_r2fu_windows_zip.py")
 
 
 def load_module():
@@ -25,9 +26,45 @@ def load_module():
     return module
 
 
+def load_zip_module():
+    spec = importlib.util.spec_from_file_location("rebuild_r2fu_windows_zip", ZIP_SCRIPT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 class RebuildR2FUWindowsReleaseMatrixTest(unittest.TestCase):
     def test_release_matrix_script_exists(self):
         self.assertTrue(SCRIPT_PATH.is_file(), f"missing release matrix script: {SCRIPT_PATH}")
+
+    def test_release_validation_requires_native_inventory(self):
+        module = load_zip_module()
+        command = module.validation_command(
+            workspace_root=pathlib.Path("workspace"),
+            ros_distro="jazzy",
+            clean=False,
+            dry_run=False,
+            console_direct=False,
+            parallel_workers=4,
+            require_native_plugin_inventory=True,
+        )
+        self.assertIn("-RequireNativePluginInventory", command)
+
+    def test_release_rejects_a_non_staging_asset_directory(self):
+        module = load_zip_module()
+        r2fu_root = pathlib.Path("workspace/ros2-for-unity").resolve()
+        with self.assertRaisesRegex(RuntimeError, "must match the validated staging directory"):
+            module.validate_release_asset_dir(
+                asset_dir=(r2fu_root / "custom-asset").resolve(),
+                r2fu_root=r2fu_root,
+                release_tag="v0.8.1",
+            )
+        module.validate_release_asset_dir(
+            asset_dir=(r2fu_root / "install" / "asset" / "Ros2ForUnity").resolve(),
+            r2fu_root=r2fu_root,
+            release_tag="v0.8.1",
+        )
 
     def test_worker_plan_caps_active_children_and_splits_the_total_budget(self):
         module = load_module()

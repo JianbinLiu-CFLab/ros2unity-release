@@ -117,7 +117,7 @@ class RebuildR2FUWindowsArtifactZipTest(unittest.TestCase):
             r2fu_root = root / "r2fu"
             ros2cs_root = root / "ros2cs"
             run_root = root / "run"
-            asset_dir = root / "asset"
+            asset_dir = r2fu_root / "install" / "asset" / "Ros2ForUnity"
             output_dir = root / "out"
             r2fu_root.mkdir()
             ros2cs_root.mkdir()
@@ -155,6 +155,7 @@ class RebuildR2FUWindowsArtifactZipTest(unittest.TestCase):
             self.assertEqual(validation_command[validation_command.index("-R2fuRoot") + 1], str(r2fu_root))
             self.assertEqual(validation_command[validation_command.index("-Ros2csRoot") + 1], str(ros2cs_root))
             self.assertEqual(validation_command[validation_command.index("-RunRoot") + 1], str(run_root))
+            self.assertIn("-RequireNativePluginInventory", validation_command)
             package_kwargs = package_asset.call_args.kwargs
             self.assertIn("ros2_for_unity_root", package_kwargs)
             self.assertIn("ros2cs_root", package_kwargs)

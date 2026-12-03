@@ -71,7 +71,10 @@ param(
     [int]$ParallelWorkers = [System.Environment]::ProcessorCount,
     [string]$R2fuRoot,
     [string]$Ros2csRoot,
-    [string]$RunRoot
+    [string]$RunRoot,
+    [string]$NativePluginExpectedZip,
+    [string]$NativePluginExpectedSha256,
+    [switch]$RequireNativePluginInventory
 )
 
 $ErrorActionPreference = "Stop"
@@ -148,7 +151,17 @@ $ros2csInstall = if ($hasExplicitRunRoot) {
 $ros2Root = Join-Path -Path $workspaceRoot -ChildPath "ros2-windows\ros2_$RosDistro"
 $overlayValidationScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\validate_ros2cs_overlay.py"
 $nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\verify_r2fu_native_plugin_bootstrap.py"
+$nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\validate_r2fu_native_plugin_inventory.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
+$defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("artifacts\ros2-for-unity\pr33-0dececb\{0}\Ros2ForUnity_{0}_standalone_windows_x86_64.zip" -f $RosDistro)
+$effectiveNativePluginExpectedZip = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
+    $defaultNativePluginExpectedZip
+} else {
+    [System.IO.Path]::GetFullPath($NativePluginExpectedZip)
+}
+if ($RequireNativePluginInventory -and -not $DryRun -and -not (Test-Path -LiteralPath $effectiveNativePluginExpectedZip)) {
+    throw "Required native plugin baseline ZIP missing: $effectiveNativePluginExpectedZip"
+}
 $pluginRoot = Join-Path -Path $assetRoot -ChildPath "Plugins"
 
 $script:Rows = New-Object System.Collections.Generic.List[object]
@@ -511,6 +524,38 @@ function Invoke-AssetSanity {
         if (-not $exists) {
             $missing.Add($relativePath) | Out-Null
         }
+    }
+
+    $expectedZip = $effectiveNativePluginExpectedZip
+    $defaultExpectedSha256 = @{
+        humble = "65e3dbe1f447330a0e0dc535574e46f4a53bbca523b01a565e0ae12262faf3fc"
+        jazzy = "c3fafe2d94420f1b471abe3557aba08c0a88c037eb6ba5af0f72182083d76cc0"
+        lyrical = "f5d75fd14e40f12f3c1983310682e67552615808c5a43d06b062d54035b212c7"
+    }[$RosDistro]
+    $expectedSha256 = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedSha256)) {
+        $defaultExpectedSha256
+    } else {
+        $NativePluginExpectedSha256
+    }
+    if (Test-Path -LiteralPath $expectedZip) {
+        $inventoryReport = Join-Path -Path $reportRoot -ChildPath "native_plugin_inventory.json"
+        Invoke-RosCommand `
+            -Name "native plugin inventory" `
+            -WorkingDirectory $workspaceRoot `
+            -Command @(
+                "python",
+                $nativePluginInventoryScript,
+                "--asset-dir", $assetRoot,
+                "--expected-zip", $expectedZip,
+                "--expected-sha256", $expectedSha256,
+                "--ros-distro", $RosDistro,
+                "--report", $inventoryReport
+            )
+    } elseif ($RequireNativePluginInventory -or -not [string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
+        throw "Required native plugin baseline ZIP missing: $expectedZip"
+    } else {
+        Write-Warning "Skipping native plugin inventory because the default S0 baseline ZIP is not present: $expectedZip"
+        $lines.Add("nativePluginInventory: skipped; baseline not present") | Out-Null
     }
 
     $fileCount = if (Test-Path -LiteralPath $assetRoot) {
