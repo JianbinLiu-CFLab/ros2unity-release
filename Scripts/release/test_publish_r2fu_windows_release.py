@@ -246,6 +246,7 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             )
 
             self.assertEqual(command[:3], ["gh", "release", "create"])
+            self.assertIn("--verify-tag", command)
             self.assertIn(self.release_tag, command)
             self.assertEqual(sum(path.endswith(".zip") for path in command), 3)
             self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 3)
