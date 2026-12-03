@@ -57,9 +57,9 @@ on the selected ROS distro, their source SHA, and the release tag. The passed
 identity is recorded in the output manifest.
 
 ```powershell
-python .\Scripts\rebuild\rebuild_r2fu_humble_windows_zip.py --clean --release-tag v0.8.0 --parallel-workers 8
-python .\Scripts\rebuild\rebuild_r2fu_jazzy_windows_zip.py --clean --release-tag v0.8.0 --parallel-workers 8
-python .\Scripts\rebuild\rebuild_r2fu_lyrical_windows_zip.py --clean --release-tag v0.8.0 --parallel-workers 8
+python .\Scripts\rebuild\rebuild_r2fu_humble_windows_zip.py --clean --release-tag v1.0.0-rc.1 --parallel-workers 8
+python .\Scripts\rebuild\rebuild_r2fu_jazzy_windows_zip.py --clean --release-tag v1.0.0-rc.1 --parallel-workers 8
+python .\Scripts\rebuild\rebuild_r2fu_lyrical_windows_zip.py --clean --release-tag v1.0.0-rc.1 --parallel-workers 8
 ```
 
 Without `--release-tag`, the same entry points remain available for ordinary
@@ -71,7 +71,7 @@ For one tagged Humble/Jazzy/Lyrical Windows release, use the matrix entry
 point instead of starting the three distro wrappers against the same checkout:
 
 ```powershell
-python .\Scripts\rebuild\rebuild_r2fu_windows_release_matrix.py --release-tag v0.8.1 --parallel-workers 8
+python .\Scripts\rebuild\rebuild_r2fu_windows_release_matrix.py --release-tag v1.0.0-rc.1 --parallel-workers 8
 ```
 
 The matrix requires clean canonical `ros2cs` and `ros2-for-unity` checkouts
@@ -92,7 +92,7 @@ before publication. It does not upload a GitHub release.
 Preview the exact six-worktree/three-child plan without writing anything:
 
 ```powershell
-python .\Scripts\rebuild\rebuild_r2fu_windows_release_matrix.py --release-tag v0.8.1 --parallel-workers 8 --dry-run
+python .\Scripts\rebuild\rebuild_r2fu_windows_release_matrix.py --release-tag v1.0.0-rc.1 --parallel-workers 8 --dry-run
 ```
 
 Worktrees are unlinked and removed by default after a matrix run; per-distro
@@ -108,11 +108,20 @@ of artifacts built from different `ros2cs` or R2FU commits. It uploads the
 three ZIPs plus their matching SHA256 and manifest files as one release.
 
 ```powershell
-python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v0.8.0 --dry-run
-python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v0.8.0
+python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc.1 --dry-run
+python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc.1
 ```
 
-The publisher refuses an existing release rather than overwriting assets.
+The publisher refuses an existing release rather than overwriting assets. It
+also refuses a remote tag that does not point at the R2FU commit recorded in
+the manifests, and publishes suffixed tags (for example `v1.0.0-rc.1`) as
+GitHub prereleases so they never become the latest release. `gh release
+create` runs with `--verify-tag`, so a tag removed after the check fails the
+upload instead of being recreated.
+
+`--artifact-root` must contain `<distro>\windows_x86_64\` for Humble, Jazzy and
+Lyrical. The publisher covers the Windows ZIPs only; the WSL2 Linux ZIP is not
+part of a release.
 
 ## Validation Ladder
 
@@ -177,6 +186,17 @@ the Linux asset was built and closure-checked in WSL2; it does not claim native
 Ubuntu runtime networking, DDS discovery, Foxglove connectivity, or product
 readiness.
 
+R2FU `build.sh` builds ros2cs in `src/ros2cs` with `--merge-install`, so the
+script runs `colcon test` there with the same flags. The required-plugin check
+does not expect `libssl`/`libcrypto`: R2FU does not ship OpenSSL on Linux, and
+those libraries come from the target system. The closure gate runs R2FU
+`docker/check_native_closure.sh` on the plugin directory: `ldd` under `env -i`
+with only that directory on the search path, failing on unresolved libraries
+and on dependencies that resolve into `/opt` or the WSL work root. The build
+shell has ROS sourced, so a plain `ldd` there would hide missing libraries. The
+R2FU checkout must include that script (`ros2-for-unity` `main` from
+`1809510`).
+
 ## Unity Player Smoke
 
 After rebuilding a zip, run a Unity Player smoke:
@@ -196,6 +216,42 @@ The Player is launched without `ROS_DISTRO`, `AMENT_PREFIX_PATH`,
 `COLCON_PREFIX_PATH`, or `PYTHONPATH`. The external echo command is the only
 part run through the selected ROS environment wrapper.
 
+Without `--unity-editor`, the script picks the newest Unity 6 Editor under
+`C:\Program Files\Unity\Hub\Editor` whose playback engine for the target has
+the selected scripting backend (`Data\PlaybackEngines\<engine>\Variations\<backend>`).
+Linux IL2CPP only picks a 6000.3.x Editor, the line its toolchain packages are
+verified with; with `--unity-editor` set to another version it prints a warning
+and continues. Pass `--unity-editor` to pin a version; the summary JSON records
+the version used. `--scratch-root` must stay inside
+this workspace (for example `.build\smoke\...`).
+
+### Linux Player smoke
+
+```powershell
+python .\Scripts\smoke\smoke_r2fu_windows_player.py --ros-distro jazzy --target linux --wsl2-distro Ubuntu --artifact-zip <linux-zip> --scripting-backend mono
+python .\Scripts\smoke\smoke_r2fu_windows_player.py --ros-distro jazzy --target linux --wsl2-distro Ubuntu --artifact-zip <linux-zip> --scripting-backend il2cpp
+```
+
+- Use the Linux asset ZIP; a Windows ZIP has no `Plugins/Linux/x86_64`.
+- The Player is built by the Windows Editor and runs in WSL2 under `env -i`
+  with `HOME`, `PATH`, `ROS_DOMAIN_ID` and `SDL_VIDEODRIVER=dummy`. Unity 6
+  Linux Players crash at startup without a display or an SDL video driver.
+- The external `ros2 topic echo` runs in WSL2 with `/opt/ros/<distro>` sourced.
+  If that distro is not installed in WSL2, the run is recorded as unverified.
+- WSL commands use `wsl.exe -d <distro> -e ...`. With `--` instead of `-e`, the
+  arguments are re-parsed by the login shell and Windows paths lose their
+  backslashes.
+- IL2CPP adds `com.unity.toolchain.win-x86_64-linux` and
+  `com.unity.sdk.linux-x86_64` (1.1.1, for Unity 6000.3) to the generated
+  project. It opens the project once with `-buildTarget Linux64` to import
+  them, then builds in a second launch with `-buildTarget Linux64`. The Editor
+  registers the toolchain only when the packages are already imported and the
+  active build target is Linux at startup; a single launch fails with "Unable
+  to find an Linux Sysroot".
+- The package import launch always uses UPM, even with `--no-upm`, which only
+  applies to the build launch. The summary records both as `upmMode` (build)
+  and `packageImportUpmMode`.
+
 ## Firewall Helper
 
 For Unity Editor ROS 2 / DDS smoke tests:
@@ -214,13 +270,13 @@ required. `Status` can run without elevation.
 Preview release-reference edits:
 
 ```powershell
-python .\Scripts\release\bump_ros2unity_versions.py --ros2cs-version v0.7.0 --r2fu-version v0.7.0 --dry-run
+python .\Scripts\release\bump_ros2unity_versions.py --ros2cs-version v1.0.0-rc.1 --r2fu-version v1.0.0-rc.1 --dry-run
 ```
 
 Apply them after the preview looks right:
 
 ```powershell
-python .\Scripts\release\bump_ros2unity_versions.py --ros2cs-version v0.7.0 --r2fu-version v0.7.0
+python .\Scripts\release\bump_ros2unity_versions.py --ros2cs-version v1.0.0-rc.1 --r2fu-version v1.0.0-rc.1
 ```
 
 The script updates `ros2cs` release references, `ros2-for-unity` release

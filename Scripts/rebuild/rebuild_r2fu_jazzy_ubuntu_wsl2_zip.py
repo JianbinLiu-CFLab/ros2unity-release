@@ -253,8 +253,12 @@ fi
 
 if [ "$SKIP_TESTS" != "1" ]; then
   echo "==> ros2cs tests"
-  colcon test --build-base build --install-base install --packages-select ros2cs_tests --event-handlers console_direct+
-  colcon test-result --test-result-base build --verbose --all
+  # build.sh builds ros2cs in src/ros2cs with --merge-install; test against that tree.
+  (
+    cd "$R2FU_WORK/src/ros2cs"
+    colcon test --merge-install --build-base build --install-base install --packages-select ros2cs_tests --event-handlers console_direct+
+    colcon test-result --test-result-base build --verbose --all
+  )
 fi
 
 echo "==> linux asset closure"
@@ -267,7 +271,7 @@ test -f "$ASSET/Plugins/metadata_ros2cs.xml"
 test -f "$ASSET/Plugins/ros2cs_common.dll"
 test -f "$ASSET/Plugins/ros2cs_core.dll"
 
-for pattern in "librcl.so*" "librmw_implementation.so*" "librcutils.so*" "libfastrtps.so*" "libfastcdr.so*" "libspdlog.so*" "libssl.so*" "libcrypto.so*"; do
+for pattern in "librcl.so*" "librmw_implementation.so*" "librcutils.so*" "libfastrtps.so*" "libfastcdr.so*" "libspdlog.so*"; do
   if ! compgen -G "$LINUX_PLUGINS/$pattern" >/dev/null; then
     echo "Missing required Linux plugin pattern: $pattern" >&2
     exit 3
@@ -275,14 +279,16 @@ for pattern in "librcl.so*" "librmw_implementation.so*" "librcutils.so*" "libfas
 done
 
 LDD_LOG="$LOGS_DIR/ldd-linux-x86_64.log"
-: > "$LDD_LOG"
-while IFS= read -r -d '' lib; do
-  echo "### $lib" >> "$LDD_LOG"
-  ldd "$lib" >> "$LDD_LOG" 2>&1 || true
-done < <(find "$LINUX_PLUGINS" -maxdepth 1 -type f -name "*.so*" -print0)
-if grep -q "not found" "$LDD_LOG"; then
-  echo "ldd found missing dependencies; see $LDD_LOG" >&2
-  grep "not found" "$LDD_LOG" >&2
+# This shell has /opt/ros/jazzy sourced, so a plain ldd would resolve missing libraries from the
+# underlay. R2FU's closure check runs ldd under env -i with only the plugin directory on the search
+# path and rejects dependencies that resolve into /opt or the WSL work root.
+CLOSURE_CHECK="$R2FU_WORK/docker/check_native_closure.sh"
+if [ ! -f "$CLOSURE_CHECK" ]; then
+  echo "Missing $CLOSURE_CHECK; this R2FU commit predates the native closure check." >&2
+  exit 3
+fi
+if ! bash "$CLOSURE_CHECK" "$LINUX_PLUGINS" "$WORK_ROOT" "$LDD_LOG"; then
+  echo "Linux native closure is incomplete; see $LDD_LOG" >&2
   exit 3
 fi
 

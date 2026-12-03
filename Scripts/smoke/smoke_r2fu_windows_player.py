@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -175,22 +176,53 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def find_unity_editor() -> Path:
-    hub_root = Path(r"C:\Program Files\Unity\Hub\Editor")
+def unity_version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+PLAYBACK_ENGINES = {"windows": "windowsstandalonesupport", "linux": "LinuxStandaloneSupport"}
+# LINUX_IL2CPP_PACKAGES are verified with this Editor line only.
+LINUX_IL2CPP_EDITOR_PREFIX = "6000.3."
+
+
+def editor_version(unity: Path) -> str:
+    return unity.parts[-3] if len(unity.parts) >= 3 else ""
+
+
+def find_unity_editor(
+    target: str = "windows",
+    scripting_backend: str = "mono",
+    hub_root: Path = Path(r"C:\Program Files\Unity\Hub\Editor"),
+) -> Path:
+    """Return the newest Unity 6 Editor (falling back to older majors) with the target and backend modules.
+
+    Linux IL2CPP only picks Editors that match LINUX_IL2CPP_PACKAGES.
+    """
     candidates: list[Path] = []
     if hub_root.exists():
         for unity in hub_root.glob(r"*\Editor\Unity.exe"):
+            engine = unity.parent / "Data" / "PlaybackEngines" / PLAYBACK_ENGINES[target]
+            if not (engine / "Variations" / scripting_backend).is_dir():
+                continue
+            if target == "linux" and scripting_backend == "il2cpp" and not editor_version(unity).startswith(
+                LINUX_IL2CPP_EDITOR_PREFIX
+            ):
+                continue
             candidates.append(unity)
 
-    def sort_key(path: Path) -> tuple[int, str]:
-        version = path.parts[-3] if len(path.parts) >= 3 else ""
-        preferred = 0 if version.startswith("6000.") else 1
-        return (preferred, version)
+    def sort_key(path: Path) -> tuple[int, tuple[int, ...]]:
+        version = editor_version(path)
+        preferred = 1 if version.startswith("6000.") else 0
+        return (preferred, unity_version_key(version))
 
-    candidates.sort(key=sort_key, reverse=False)
+    candidates.sort(key=sort_key, reverse=True)
     if not candidates:
+        verified = ""
+        if target == "linux" and scripting_backend == "il2cpp":
+            verified = f" from the verified {LINUX_IL2CPP_EDITOR_PREFIX}x line"
         raise FileNotFoundError(
-            "Unity Editor was not found. Pass --unity-editor or install Unity through Unity Hub."
+            f"No Unity Editor with {target} {scripting_backend} build support{verified} was found. "
+            "Pass --unity-editor or install the module through Unity Hub."
         )
     return candidates[0]
 
@@ -240,7 +272,7 @@ def wsl2_ros_available(wsl_distro: str, ros_distro: str) -> bool:
     command = f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; command -v ros2"
     try:
         result = subprocess.run(
-            ["wsl.exe", "-d", wsl_distro, "--", "bash", "-lc", command],
+            ["wsl.exe", "-d", wsl_distro, "-e", "bash", "-lc", command],
             cwd=str(WORKSPACE_ROOT),
             text=True,
             stdout=subprocess.PIPE,
@@ -577,11 +609,39 @@ public static class R2FUPlayerSmokeBuilder
     )
 
 
-def prepare_project(run_root: Path, artifact_zip: Path, target: str, topic: str, message: str) -> Path:
+# Linux IL2CPP from a Windows Editor needs a cross toolchain and a Linux sysroot from UPM.
+# These versions match Unity 6000.3; other Editor versions need their matching package versions.
+LINUX_IL2CPP_PACKAGES = {
+    "com.unity.toolchain.win-x86_64-linux": "1.1.1",
+    "com.unity.sdk.linux-x86_64": "1.1.1",
+}
+# Built-in modules Unity writes into a new project manifest; an explicit manifest must list them too.
+DEFAULT_UNITY_MODULES = (
+    "accessibility", "adaptiveperformance", "ai", "androidjni", "animation", "assetbundle", "audio", "cloth",
+    "director", "imageconversion", "imgui", "jsonserialize", "particlesystem", "physics", "physics2d",
+    "screencapture", "terrain", "terrainphysics", "tilemap", "ui", "uielements", "umbra", "unityanalytics",
+    "unitywebrequest", "unitywebrequestassetbundle", "unitywebrequestaudio", "unitywebrequesttexture",
+    "unitywebrequestwww", "vectorgraphics", "vehicles", "video", "vr", "wind", "xr",
+)
+
+
+def write_linux_il2cpp_manifest(project_root: Path) -> None:
+    dependencies = dict(LINUX_IL2CPP_PACKAGES)
+    dependencies.update({f"com.unity.modules.{name}": "1.0.0" for name in DEFAULT_UNITY_MODULES})
+    (project_root / "Packages" / "manifest.json").write_text(
+        json.dumps({"dependencies": dependencies}, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def prepare_project(
+    run_root: Path, artifact_zip: Path, target: str, topic: str, message: str, scripting_backend: str = "mono"
+) -> Path:
     project_root = run_root / "UnityProject"
     project_root.mkdir(parents=True, exist_ok=True)
     (project_root / "Assets").mkdir(exist_ok=True)
     (project_root / "Packages").mkdir(exist_ok=True)
+    if target == "linux" and scripting_backend == "il2cpp":
+        write_linux_il2cpp_manifest(project_root)
     write_project_version(project_root)
     unzip_artifact(artifact_zip, project_root, target)
     write_smoke_sources(project_root, topic, message)
@@ -635,17 +695,17 @@ def launch_linux_player(
     ros_domain_id: int,
 ) -> subprocess.Popen[str]:
     player_linux_path = subprocess.check_output(
-        ["wsl.exe", "-d", wsl_distro, "--", "wslpath", "-a", "-u", str(player_path)],
+        ["wsl.exe", "-d", wsl_distro, "-e", "wslpath", "-a", "-u", str(player_path)],
         text=True,
         timeout=30,
     ).strip()
     log_linux_path = subprocess.check_output(
-        ["wsl.exe", "-d", wsl_distro, "--", "wslpath", "-a", "-u", str(player_log)],
+        ["wsl.exe", "-d", wsl_distro, "-e", "wslpath", "-a", "-u", str(player_log)],
         text=True,
         timeout=30,
     ).strip()
     done_linux_path = subprocess.check_output(
-        ["wsl.exe", "-d", wsl_distro, "--", "wslpath", "-a", "-u", str(done_file)],
+        ["wsl.exe", "-d", wsl_distro, "-e", "wslpath", "-a", "-u", str(done_file)],
         text=True,
         timeout=30,
     ).strip()
@@ -657,7 +717,7 @@ def launch_linux_player(
         ros_domain_id=ros_domain_id,
     )
     return subprocess.Popen(
-        ["wsl.exe", "-d", wsl_distro, "--", "bash", "--noprofile", "--norc", "-c", command],
+        ["wsl.exe", "-d", wsl_distro, "-e", "bash", "--noprofile", "--norc", "-c", command],
         cwd=str(WORKSPACE_ROOT),
         text=True,
         stdout=subprocess.DEVNULL,
@@ -676,6 +736,9 @@ def build_linux_player_command(
     clean_environment = [
         "HOME=/tmp",
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        # Unity 6 Linux Players crash at startup (SIGSEGV, "window backend: (null)") without a display
+        # or an SDL video driver, even with -batchmode -nographics.
+        "SDL_VIDEODRIVER=dummy",
         f"ROS_DOMAIN_ID={ros_domain_id}",
     ]
     if rmw_implementation:
@@ -797,7 +860,7 @@ def run_external_echo(
         )
         return run_bounded_to_file(
             "external ros2 topic echo",
-            ["wsl.exe", "-d", args.wsl2_distro, "--", "bash", "-lc", command_text],
+            ["wsl.exe", "-d", args.wsl2_distro, "-e", "bash", "-lc", command_text],
             WORKSPACE_ROOT,
             log_path,
             timeout_seconds,
@@ -861,7 +924,18 @@ def collect_markers(paths: Iterable[Path]) -> dict[str, bool]:
 def main() -> int:
     args = parse_args()
     artifact_zip = require_file(args.artifact_zip, "Artifact ZIP")
-    unity_editor = require_file(args.unity_editor, "Unity Editor") if args.unity_editor else find_unity_editor()
+    unity_editor = (
+        require_file(args.unity_editor, "Unity Editor")
+        if args.unity_editor
+        else find_unity_editor(args.target, args.scripting_backend)
+    )
+    linux_il2cpp = args.target == "linux" and args.scripting_backend == "il2cpp"
+    if linux_il2cpp and not editor_version(unity_editor).startswith(LINUX_IL2CPP_EDITOR_PREFIX):
+        print(
+            f"warning: {unity_editor} is not a {LINUX_IL2CPP_EDITOR_PREFIX}x Editor; the Linux IL2CPP packages "
+            f"{LINUX_IL2CPP_PACKAGES} are only verified with that line.",
+            file=sys.stderr,
+        )
     scratch_root = ensure_under(args.scratch_root, WORKSPACE_ROOT, "scratch root")
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_root = scratch_root / run_id
@@ -885,6 +959,8 @@ def main() -> int:
         "unityVersion": unity_version(unity_editor),
         "target": args.target,
         "upmMode": "disabled" if args.no_upm else "enabled",
+        # Linux IL2CPP imports its toolchain packages through UPM before the build, even with --no-upm.
+        "packageImportUpmMode": "enabled" if linux_il2cpp else None,
         "scratchRoot": str(run_root),
         "topic": topic,
         "payload": payload,
@@ -920,7 +996,7 @@ def main() -> int:
     player = None
     zenoh_router = None
     try:
-        project_root = prepare_project(run_root, artifact_zip, args.target, topic, payload)
+        project_root = prepare_project(run_root, artifact_zip, args.target, topic, payload, args.scripting_backend)
         player_exe = (
             run_root / "Player" / "R2FUPlayerSmoke.exe"
             if args.target == "windows"
@@ -928,6 +1004,33 @@ def main() -> int:
         )
         summary["projectRoot"] = str(project_root)
         summary["playerPath"] = str(player_exe)
+
+        if linux_il2cpp:
+            # The Editor registers sysroot/toolchain packages at startup, for the active build target, and
+            # only when their assemblies already exist. Switching the target inside the build session is
+            # too late ("Unable to find an Linux Sysroot"), so import the packages in a first launch with
+            # Linux as the active target, and start the build launch with Linux active as well.
+            import_result = run_logged(
+                "unity package import",
+                [
+                    str(unity_editor),
+                    "-projectPath",
+                    str(project_root),
+                    "-batchmode",
+                    "-nographics",
+                    "-quit",
+                    "-buildTarget",
+                    "Linux64",
+                    "-logFile",
+                    str(logs_root / "unity-package-import-editor.log"),
+                ],
+                project_root,
+                logs_root / "unity-package-import.log",
+                max(args.timeout_seconds, 900),
+                env=unity_env,
+            )
+            summary["exitCodes"]["packageImport"] = import_result.returncode
+            require_success_exit_code(import_result.returncode, "unity package import")
 
         build_command = [
             str(unity_editor),
@@ -947,6 +1050,8 @@ def main() -> int:
             "-logFile",
             str(unity_build_log),
         ]
+        if linux_il2cpp:
+            build_command.extend(["-buildTarget", "Linux64"])
         if args.no_upm:
             build_command.append("-noUpm")
         # IL2CPP transpiles to C++ and compiles natively, which is far slower than Mono.
