@@ -29,25 +29,35 @@ ignored by this repository.
 
 - Do not track generated artifacts, build outputs, or nested repository contents.
 - Keep `ros2cs` and `ros2-for-unity` commits, PRs, and releases in their own repos.
-- Use this repo to make the release process reproducible for the Humble, Jazzy
-  and Lyrical Windows artifacts, the Jazzy Ubuntu WSL2 ZIP, and Unity Player
-  smoke on Windows and Linux (WSL2).
-- Release order: tag `ros2cs` first, pin it in `ros2-for-unity`, tag
-  `ros2-for-unity`, rebuild every artifact with `--clean --release-tag`, then
-  publish. Suffixed tags (`-rc.N`) are published as prereleases.
+- Use this repo to make the release process reproducible. It produces three kinds of output:
+  - Release artifacts: the Humble, Jazzy and Lyrical Windows ZIPs, published by
+    `Scripts\release\publish_r2fu_windows_release.py`.
+  - Validation artifacts: the Jazzy Ubuntu WSL2 ZIP. It has no `--release-tag`
+    gate and is not uploaded to the GitHub release.
+  - Runtime evidence: Unity Player smoke on Windows and Linux (WSL2).
+- Suffixed tags (`-rc.N`) are published as prereleases.
 
 ## Release Checklist
 
-1. Both source repositories are merged to `main`; `ros2cs.repos` pins the
-   `ros2cs` release commit (merge commits only; never squash a pinned PR).
-2. `Scripts\release\bump_ros2unity_versions.py --dry-run`, then apply it on a
-   branch in each source repository and merge through PRs.
-3. Tags exist on GitHub for both repositories and point at the merged commits.
-4. Clean `--release-tag` rebuilds for Humble, Jazzy and Lyrical pass the full
-   validation ladder.
-5. Unity evidence on the rebuilt ZIPs: R2FU `tests\UnityTestHost` EditMode and
-   PlayMode, Mono/IL2CPP host Players, and `Scripts\smoke` Player smoke on
-   Windows (all distros) and Linux (Jazzy).
-6. `Scripts\release\publish_r2fu_windows_release.py --dry-run`, then publish.
+1. Merge all release changes and version-reference updates into `ros2cs`
+   `main`.
+2. Tag the final merged `ros2cs` commit and resolve its exact SHA.
+3. Run `Scripts\release\bump_ros2unity_versions.py` with the release versions
+   and an explicit `--ros2cs-sha <tagged ros2cs SHA>`, first with `--dry-run`.
+   Merge the resulting `ros2-for-unity` version references and `ros2cs.repos`
+   pin through a PR. A `ros2cs` commit that another repository already pins
+   must keep its SHA, so merge such PRs with a merge commit, never a squash.
+4. Tag the final merged `ros2-for-unity` commit with the same release tag.
+   Check that both remote tags resolve to the expected commits and that
+   `ros2cs.repos` pins the tagged `ros2cs` commit.
+5. Build the Humble, Jazzy and Lyrical Windows release ZIPs with clean
+   `--release-tag` rebuilds or the Windows release matrix.
+6. Build the Jazzy Ubuntu WSL2 ZIP from the same source commits for Linux
+   validation. It is not part of the GitHub release.
+7. Collect Unity evidence on the rebuilt ZIPs: R2FU `tests\UnityTestHost`
+   EditMode and PlayMode, Mono/IL2CPP host Players, Windows Player smoke for all
+   three distros, and Jazzy Linux Player smoke under WSL2.
+8. Run `Scripts\release\publish_r2fu_windows_release.py --release-tag <tag> --dry-run`,
+   then publish once all required validation has passed.
 
 See [Scripts/README.md](Scripts/README.md) for the commands.
