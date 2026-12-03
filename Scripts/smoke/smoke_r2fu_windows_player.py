@@ -30,6 +30,14 @@ MARKER_PLAYER_RUN = "R2FU_UNITY_PLAYER_RUN_PASS"
 MARKER_SAME_PROCESS_LIFECYCLE = "R2FU_SAME_PROCESS_INIT_SHUTDOWN_INIT_PASS"
 MARKER_INTERNAL_PUBSUB = "R2FU_INTERNAL_PUBSUB_PASS"
 MARKER_EXTERNAL_ECHO = "R2FU_EXTERNAL_ROS2_ECHO_PASS"
+EXIT_SUCCESS = 0
+EXIT_FAILURE = 1
+EXIT_UNVERIFIED = 2
+
+
+def require_success_exit_code(returncode: int, label: str) -> None:
+    if returncode != EXIT_SUCCESS:
+        raise RuntimeError(f"{label} failed with exit code {returncode}")
 
 SANITIZED_ROS_ENV_KEYS = (
     "ROS_DISTRO",
@@ -364,18 +372,17 @@ public sealed class R2FUPlayerSmokeBehaviour : MonoBehaviour
     private void Start()
     {{
         Debug.Log("{MARKER_PLAYER_RUN}");
-        ros2Unity = GetComponent<ROS2UnityComponent>();
-        if (ros2Unity == null)
-        {{
-            ros2Unity = gameObject.AddComponent<ROS2UnityComponent>();
-        }}
         doneFile = GetArg("-r2fuSmokeDoneFile");
         quitAt = Time.realtimeSinceStartup + 90.0f;
         lifecyclePass = RunSameProcessLifecycleProbe();
-        if (lifecyclePass)
+        if (!lifecyclePass)
         {{
-            Debug.Log("{MARKER_SAME_PROCESS_LIFECYCLE}");
+            Debug.LogError("Same-process ROS2 lifecycle probe failed.");
+            Application.Quit({EXIT_FAILURE});
+            return;
         }}
+        Debug.Log("{MARKER_SAME_PROCESS_LIFECYCLE}");
+        ros2Unity = gameObject.AddComponent<ROS2UnityComponent>();
     }}
 
     private void Update()
@@ -436,10 +443,27 @@ public sealed class R2FUPlayerSmokeBehaviour : MonoBehaviour
         }}
         first.DestroyNow();
         var deadline = Time.realtimeSinceStartup + 5.0f;
-        while (ROS2UnityCore.LastContextShutdownResult == NativeReleaseResult.RetryableFailure &&
-               Time.realtimeSinceStartup < deadline)
+        while (Time.realtimeSinceStartup < deadline)
         {{
+            var shutdownResult = ROS2UnityCore.LastContextShutdownResult;
+            if (shutdownResult == NativeReleaseResult.TerminalFailure)
+            {{
+                return false;
+            }}
+            if (shutdownResult == NativeReleaseResult.Succeeded)
+            {{
+                break;
+            }}
+            if (shutdownResult != NativeReleaseResult.RetryableFailure)
+            {{
+                return false;
+            }}
+            ROS2UnityCore.RetryPendingContextShutdown();
             System.Threading.Thread.Sleep(10);
+        }}
+        if (ROS2UnityCore.LastContextShutdownResult != NativeReleaseResult.Succeeded)
+        {{
+            return false;
         }}
         var second = new ROS2UnityCore();
         try
@@ -495,7 +519,6 @@ public static class R2FUPlayerSmokeBuilder
         Directory.CreateDirectory(Path.GetDirectoryName(buildPath));
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         var smoke = new GameObject("R2FU Player Smoke");
-        smoke.AddComponent<ROS2UnityComponent>();
         smoke.AddComponent<R2FUPlayerSmokeBehaviour>();
         EditorSceneManager.SaveScene(scene, scenePath);
 
@@ -902,7 +925,7 @@ def main() -> int:
         if args.target == "linux" and not wsl2_ros_available(args.wsl2_distro, args.ros_distro):
             summary["verdict"] = "R2FU_LINUX_PLAYER_UNVERIFIED_NO_ROS2"
             summary["unverifiedReason"] = f"WSL2 distro '{args.wsl2_distro}' has no discoverable ros2 executable."
-            return_code = 0
+            return_code = EXIT_UNVERIFIED
             return return_code
         if args.target == "linux":
             player = launch_linux_player(
@@ -934,6 +957,7 @@ def main() -> int:
             env=env_with_rmw(os.environ.copy(), args.rmw_implementation),
         )
         summary["exitCodes"]["externalEcho"] = echo.returncode
+        require_success_exit_code(echo.returncode, "External echo")
         echo_text = ros_echo_log.read_text(encoding="utf-8", errors="replace")
         if payload not in echo_text:
             raise RuntimeError(f"External echo did not contain expected payload '{payload}'. See {ros_echo_log}")
@@ -941,16 +965,17 @@ def main() -> int:
             log.write(f"\n{MARKER_EXTERNAL_ECHO}\n")
         done_file.write_text("external echo pass\n", encoding="utf-8")
         try:
-            player.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            pass
+            player_exit = player.wait(timeout=20)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Player failed to exit gracefully within 20 seconds") from exc
+        require_success_exit_code(player_exit, "Player")
 
         summary["verdict"] = args.success_verdict
-        return_code = 0
+        return_code = EXIT_SUCCESS
     except Exception as exc:
         summary["verdict"] = "R2FU_PLAYER_SMOKE_EXTERNAL_ECHO_FAIL"
         summary["error"] = str(exc)
-        return_code = 1
+        return_code = EXIT_FAILURE
     finally:
         if player is not None:
             if player.poll() is None:
