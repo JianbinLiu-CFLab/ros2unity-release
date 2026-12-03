@@ -65,6 +65,7 @@ DEFAULT_LYRICAL_ROOT = WORKSPACE_ROOT / "ros2-windows" / "ros2_lyrical"
 DEFAULT_ROS2_PYTHON = DEFAULT_JAZZY_ROOT / ".pixi" / "envs" / "default" / "python.exe"
 DEFAULT_ROS2_SCRIPT = DEFAULT_JAZZY_ROOT / "Scripts" / "ros2-script.py"
 DEFAULT_WSL2_DISTRO = "Ubuntu"
+DEFAULT_ROS_DOMAIN_ID = 0
 
 DISTRO_DEFAULTS = {
     "humble": {
@@ -131,6 +132,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--target", choices=("windows", "linux"), default="windows")
     parser.add_argument("--no-upm", action="store_true", help="Disable Unity Package Manager for the build.")
     parser.add_argument("--wsl2-distro", default=None, help="WSL2 distro used for a Linux Player run.")
+    parser.add_argument(
+        "--ros-domain-id",
+        type=int,
+        default=DEFAULT_ROS_DOMAIN_ID,
+        help="ROS domain used by the Linux Player and external ROS CLI (default 0).",
+    )
     parser.add_argument("--enter-jazzy", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--enter-env", type=Path, default=None)
     parser.add_argument("--ros2-python", type=Path, default=None)
@@ -625,6 +632,7 @@ def launch_linux_player(
     wsl_distro: str,
     ros_distro: str,
     rmw_implementation: str | None,
+    ros_domain_id: int,
 ) -> subprocess.Popen[str]:
     player_linux_path = subprocess.check_output(
         ["wsl.exe", "-d", wsl_distro, "--", "wslpath", "-a", "-u", str(player_path)],
@@ -641,23 +649,43 @@ def launch_linux_player(
         text=True,
         timeout=30,
     ).strip()
-    ros_setup = shlex.quote(f"/opt/ros/{ros_distro}/setup.bash")
-    rmw_export = (
-        f"export RMW_IMPLEMENTATION={shlex.quote(rmw_implementation)}; "
-        if rmw_implementation
-        else ""
-    )
-    command = (
-        f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
-        f"{rmw_export}{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
-        f"-r2fuSmokeDoneFile {shlex.quote(done_linux_path)}"
+    command = build_linux_player_command(
+        player_linux_path=player_linux_path,
+        log_linux_path=log_linux_path,
+        done_linux_path=done_linux_path,
+        rmw_implementation=rmw_implementation,
+        ros_domain_id=ros_domain_id,
     )
     return subprocess.Popen(
-        ["wsl.exe", "-d", wsl_distro, "--", "bash", "-lc", command],
+        ["wsl.exe", "-d", wsl_distro, "--", "bash", "--noprofile", "--norc", "-c", command],
         cwd=str(WORKSPACE_ROOT),
         text=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+    )
+
+
+def build_linux_player_command(
+    *,
+    player_linux_path: str,
+    log_linux_path: str,
+    done_linux_path: str,
+    rmw_implementation: str | None,
+    ros_domain_id: int,
+) -> str:
+    clean_environment = [
+        "HOME=/tmp",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        f"ROS_DOMAIN_ID={ros_domain_id}",
+    ]
+    if rmw_implementation:
+        clean_environment.append(f"RMW_IMPLEMENTATION={rmw_implementation}")
+    return (
+        "env -i "
+        + " ".join(shlex.quote(value) for value in clean_environment)
+        + " "
+        + f"{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
+        + f"-r2fuSmokeDoneFile {shlex.quote(done_linux_path)}"
     )
 
 
@@ -722,6 +750,37 @@ def run_bounded_to_file(
     return proc
 
 
+def build_linux_echo_command(
+    *, ros_distro: str, topic: str, rmw_implementation: str | None, ros_domain_id: int
+) -> str:
+    ros_setup = shlex.quote(f"/opt/ros/{ros_distro}/setup.bash")
+    unset_communication = " ".join(
+        f"unset {name};"
+        for name in (
+            "ROS_DISCOVERY_SERVER",
+            "ROS_AUTOMATIC_DISCOVERY_RANGE",
+            "ROS_STATIC_PEERS",
+            "ROS_LOCALHOST_ONLY",
+            "FASTRTPS_DEFAULT_PROFILES_FILE",
+            "FASTDDS_DEFAULT_PROFILES_FILE",
+            "CYCLONEDDS_URI",
+            "RMW_IMPLEMENTATION",
+        )
+    )
+    exports = [f"export ROS_DOMAIN_ID={shlex.quote(str(ros_domain_id))};"]
+    if rmw_implementation:
+        exports.append(f"export RMW_IMPLEMENTATION={shlex.quote(rmw_implementation)};")
+    return (
+        f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
+        + unset_communication
+        + " "
+        + " ".join(exports)
+        + " ros2 topic echo --once "
+        + shlex.quote(topic)
+        + " std_msgs/msg/String --no-daemon --spin-time 15"
+    )
+
+
 def run_external_echo(
     args: argparse.Namespace,
     topic: str,
@@ -730,17 +789,11 @@ def run_external_echo(
     env: dict[str, str] | None = None,
 ) -> subprocess.Popen[str]:
     if args.target == "linux":
-        ros_setup = shlex.quote(f"/opt/ros/{args.ros_distro}/setup.bash")
-        command_text = (
-            f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
-            + (
-                f"export RMW_IMPLEMENTATION={shlex.quote(args.rmw_implementation)}; "
-                if args.rmw_implementation
-                else ""
-            )
-            + "ros2 topic echo --once "
-            + shlex.quote(topic)
-            + " std_msgs/msg/String --no-daemon --spin-time 15"
+        command_text = build_linux_echo_command(
+            ros_distro=args.ros_distro,
+            topic=topic,
+            rmw_implementation=args.rmw_implementation,
+            ros_domain_id=args.ros_domain_id,
         )
         return run_bounded_to_file(
             "external ros2 topic echo",
@@ -845,6 +898,7 @@ def main() -> int:
     }
     if args.target == "linux":
         summary["wsl2Distro"] = args.wsl2_distro
+        summary["rosDomainId"] = args.ros_domain_id
 
     unity_editor_log = logs_root / "unity-editor-load.log"
     unity_build_log = logs_root / "unity-player-build.log"
@@ -935,6 +989,7 @@ def main() -> int:
                 args.wsl2_distro,
                 args.ros_distro,
                 args.rmw_implementation,
+                args.ros_domain_id,
             )
         else:
             player = launch_player(

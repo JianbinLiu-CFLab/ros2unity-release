@@ -5,6 +5,7 @@ import pathlib
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 
 SCRIPT_PATH = pathlib.Path(__file__).with_name("smoke_r2fu_windows_player.py")
@@ -23,6 +24,7 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
         self.assertTrue(args.no_upm)
         self.assertEqual(args.scripting_backend, "il2cpp")
         self.assertEqual(args.wsl2_distro, "Ubuntu")
+        self.assertEqual(args.ros_domain_id, 0)
         self.assertIn("ubuntu_wsl2_x86_64", str(args.artifact_zip))
 
     def test_generated_probe_contains_lifecycle_and_internal_pubsub_markers(self) -> None:
@@ -51,6 +53,63 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
         self.assertEqual(MODULE.EXIT_SUCCESS, 0)
         self.assertEqual(MODULE.EXIT_FAILURE, 1)
         self.assertEqual(MODULE.EXIT_UNVERIFIED, 2)
+
+    def test_linux_player_uses_a_clean_environment_without_ros_profile_sourcing(self) -> None:
+        command = MODULE.build_linux_player_command(
+            player_linux_path="/tmp/player/R2FUPlayerSmoke.x86_64",
+            log_linux_path="/tmp/player.log",
+            done_linux_path="/tmp/done",
+            rmw_implementation="rmw_fastrtps_cpp",
+            ros_domain_id=134,
+        )
+
+        self.assertIn("env -i", command)
+        self.assertIn("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", command)
+        self.assertIn("ROS_DOMAIN_ID=134", command)
+        self.assertIn("RMW_IMPLEMENTATION=rmw_fastrtps_cpp", command)
+        self.assertNotIn("/opt/ros/", command)
+
+    def test_linux_player_launch_uses_clean_command_and_matches_echo_domain(self) -> None:
+        with mock.patch.object(
+            MODULE.subprocess, "check_output", side_effect=["/player", "/player.log", "/done"]
+        ), mock.patch.object(MODULE.subprocess, "Popen", return_value=mock.sentinel.player) as popen:
+            result = MODULE.launch_linux_player(
+                pathlib.Path("C:/player/R2FUPlayerSmoke.x86_64"),
+                pathlib.Path("C:/player.log"),
+                pathlib.Path("C:/done"),
+                "Ubuntu",
+                "jazzy",
+                None,
+                134,
+            )
+
+        self.assertIs(result, mock.sentinel.player)
+        launch_command = popen.call_args.args[0]
+        self.assertEqual(launch_command[:8], ["wsl.exe", "-d", "Ubuntu", "--", "bash", "--noprofile", "--norc", "-c"])
+        self.assertIn("ROS_DOMAIN_ID=134", launch_command[-1])
+        echo_command = MODULE.build_linux_echo_command(
+            ros_distro="jazzy", topic="/probe", rmw_implementation=None, ros_domain_id=134
+        )
+        self.assertIn("ROS_DOMAIN_ID=134", echo_command)
+        for name in (
+            "ROS_DISCOVERY_SERVER",
+            "ROS_AUTOMATIC_DISCOVERY_RANGE",
+            "ROS_STATIC_PEERS",
+            "ROS_LOCALHOST_ONLY",
+            "FASTRTPS_DEFAULT_PROFILES_FILE",
+            "FASTDDS_DEFAULT_PROFILES_FILE",
+            "CYCLONEDDS_URI",
+            "RMW_IMPLEMENTATION",
+        ):
+            self.assertIn(f"unset {name};", echo_command)
+        echo_with_rmw = MODULE.build_linux_echo_command(
+            ros_distro="jazzy", topic="/probe", rmw_implementation="rmw_zenoh_cpp", ros_domain_id=134
+        )
+        self.assertLess(
+            echo_with_rmw.index("unset RMW_IMPLEMENTATION;"),
+            echo_with_rmw.index("export RMW_IMPLEMENTATION=rmw_zenoh_cpp;"),
+        )
+        self.assertNotIn("source /opt/ros", launch_command[-1])
 
     def test_artifact_provenance_reads_sha_from_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
