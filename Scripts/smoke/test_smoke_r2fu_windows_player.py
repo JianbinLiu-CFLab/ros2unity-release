@@ -72,7 +72,7 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
     def test_linux_player_launch_uses_clean_command_and_matches_echo_domain(self) -> None:
         with mock.patch.object(
             MODULE.subprocess, "check_output", side_effect=["/player", "/player.log", "/done"]
-        ), mock.patch.object(MODULE.subprocess, "Popen", return_value=mock.sentinel.player) as popen:
+        ) as check_output, mock.patch.object(MODULE.subprocess, "Popen", return_value=mock.sentinel.player) as popen:
             result = MODULE.launch_linux_player(
                 pathlib.Path("C:/player/R2FUPlayerSmoke.x86_64"),
                 pathlib.Path("C:/player.log"),
@@ -85,7 +85,11 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
 
         self.assertIs(result, mock.sentinel.player)
         launch_command = popen.call_args.args[0]
-        self.assertEqual(launch_command[:8], ["wsl.exe", "-d", "Ubuntu", "--", "bash", "--noprofile", "--norc", "-c"])
+        # "-e" passes argv unchanged; "--" re-parses it in the login shell and drops backslashes.
+        self.assertEqual(launch_command[:8], ["wsl.exe", "-d", "Ubuntu", "-e", "bash", "--noprofile", "--norc", "-c"])
+        for call in check_output.call_args_list:
+            self.assertEqual(call.args[0][:5], ["wsl.exe", "-d", "Ubuntu", "-e", "wslpath"])
+        self.assertIn("SDL_VIDEODRIVER=dummy", launch_command[-1])
         self.assertIn("ROS_DOMAIN_ID=134", launch_command[-1])
         echo_command = MODULE.build_linux_echo_command(
             ros_distro="jazzy", topic="/probe", rmw_implementation=None, ros_domain_id=134
@@ -121,6 +125,31 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
                 )
 
             self.assertEqual(MODULE.artifact_r2fu_commit(zip_path), "abc123")
+
+    def test_find_unity_editor_prefers_newest_unity6_with_target_support(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            hub = pathlib.Path(directory)
+            for version, linux in (("2019.4.41f2", True), ("6000.0.74f1", False), ("6000.3.14f1", True), ("6000.10.1f1", False)):
+                editor = hub / version / "Editor"
+                (editor / "Data" / "PlaybackEngines").mkdir(parents=True)
+                (editor / "Unity.exe").write_bytes(b"")
+                if linux:
+                    (editor / "Data" / "PlaybackEngines" / "LinuxStandaloneSupport").mkdir()
+
+            self.assertEqual(MODULE.find_unity_editor("windows", hub).parts[-3], "6000.10.1f1")
+            self.assertEqual(MODULE.find_unity_editor("linux", hub).parts[-3], "6000.3.14f1")
+
+    def test_linux_il2cpp_project_gets_toolchain_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "UnityProject" / "Packages").mkdir(parents=True)
+            MODULE.write_linux_il2cpp_manifest(root / "UnityProject")
+            manifest = MODULE.json.loads((root / "UnityProject" / "Packages" / "manifest.json").read_text(encoding="utf-8"))
+
+        dependencies = manifest["dependencies"]
+        self.assertEqual(dependencies["com.unity.toolchain.win-x86_64-linux"], "1.1.1")
+        self.assertEqual(dependencies["com.unity.sdk.linux-x86_64"], "1.1.1")
+        self.assertEqual(dependencies["com.unity.modules.jsonserialize"], "1.0.0")
 
 
 if __name__ == "__main__":

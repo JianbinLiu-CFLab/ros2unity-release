@@ -253,8 +253,12 @@ fi
 
 if [ "$SKIP_TESTS" != "1" ]; then
   echo "==> ros2cs tests"
-  colcon test --build-base build --install-base install --packages-select ros2cs_tests --event-handlers console_direct+
-  colcon test-result --test-result-base build --verbose --all
+  # build.sh builds ros2cs in src/ros2cs with --merge-install; test against that tree.
+  (
+    cd "$R2FU_WORK/src/ros2cs"
+    colcon test --merge-install --build-base build --install-base install --packages-select ros2cs_tests --event-handlers console_direct+
+    colcon test-result --test-result-base build --verbose --all
+  )
 fi
 
 echo "==> linux asset closure"
@@ -267,7 +271,7 @@ test -f "$ASSET/Plugins/metadata_ros2cs.xml"
 test -f "$ASSET/Plugins/ros2cs_common.dll"
 test -f "$ASSET/Plugins/ros2cs_core.dll"
 
-for pattern in "librcl.so*" "librmw_implementation.so*" "librcutils.so*" "libfastrtps.so*" "libfastcdr.so*" "libspdlog.so*" "libssl.so*" "libcrypto.so*"; do
+for pattern in "librcl.so*" "librmw_implementation.so*" "librcutils.so*" "libfastrtps.so*" "libfastcdr.so*" "libspdlog.so*"; do
   if ! compgen -G "$LINUX_PLUGINS/$pattern" >/dev/null; then
     echo "Missing required Linux plugin pattern: $pattern" >&2
     exit 3

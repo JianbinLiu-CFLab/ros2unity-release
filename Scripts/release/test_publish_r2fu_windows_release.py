@@ -18,6 +18,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -249,6 +250,28 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             self.assertEqual(sum(path.endswith(".zip") for path in command), 3)
             self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 3)
             self.assertEqual(sum(path.endswith(".manifest.json") for path in command), 3)
+            self.assertEqual("--prerelease" in command, module.is_prerelease_tag(self.release_tag))
+
+    def test_suffixed_tags_are_prereleases(self):
+        module = load_module()
+
+        self.assertTrue(module.is_prerelease_tag("v1.0.0-rc.1"))
+        self.assertFalse(module.is_prerelease_tag("v1.0.0"))
+
+    def test_rejects_tag_that_points_at_another_commit(self):
+        module = load_module()
+        built_sha = "a" * 40
+
+        def fake_run(stdout_sha):
+            return mock.Mock(returncode=0, stdout=stdout_sha + "\n")
+
+        with mock.patch.object(module.subprocess, "run", return_value=fake_run(built_sha)) as run:
+            module.ensure_tag_matches_source("owner/repo", "v1.0.0-rc.1", built_sha)
+        self.assertEqual(run.call_args.args[0][:3], ["gh", "api", "repos/owner/repo/commits/v1.0.0-rc.1"])
+
+        with mock.patch.object(module.subprocess, "run", return_value=fake_run("b" * 40)):
+            with self.assertRaisesRegex(RuntimeError, "points at"):
+                module.ensure_tag_matches_source("owner/repo", "v1.0.0-rc.1", built_sha)
 
 
 if __name__ == "__main__":

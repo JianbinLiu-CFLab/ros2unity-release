@@ -312,9 +312,34 @@ def release_command(*, repo: str, release_tag: str, artifacts: list[ReleaseArtif
         "--notes",
         notes,
     ]
+    if is_prerelease_tag(release_tag):
+        command.append("--prerelease")
     for artifact in artifacts:
         command.extend([str(artifact.zip_path), str(artifact.sha256_path), str(artifact.manifest_path)])
     return command
+
+
+def is_prerelease_tag(release_tag: str) -> bool:
+    """Treat suffixed tags such as v1.0.0-rc.1 as prereleases so they never become the latest release."""
+    return "-" in release_tag
+
+
+def ensure_tag_matches_source(repo: str, release_tag: str, ros2_for_unity_sha: str) -> None:
+    """Refuse publication when the remote tag does not point at the commit the artifacts were built from."""
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/commits/{release_tag}", "--jq", ".sha"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    )
+    tag_sha = result.stdout.strip()
+    if result.returncode != 0 or not SOURCE_SHA_RE.fullmatch(tag_sha):
+        raise RuntimeError(f"Cannot resolve remote tag '{release_tag}' in '{repo}'.")
+    if tag_sha != ros2_for_unity_sha:
+        raise RuntimeError(
+            f"Remote tag '{release_tag}' points at {tag_sha}, but the artifacts were built from {ros2_for_unity_sha}."
+        )
 
 
 def ensure_remote_tag_exists(repo: str, release_tag: str) -> None:
@@ -368,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     ensure_remote_tag_exists(args.repo, args.release_tag)
+    ensure_tag_matches_source(args.repo, args.release_tag, artifacts[0].ros2_for_unity_sha)
     ensure_release_absent(args.repo, args.release_tag)
     subprocess.run(command, check=True)
     return 0
