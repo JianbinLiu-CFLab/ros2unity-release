@@ -641,23 +641,36 @@ def launch_linux_player(
         text=True,
         timeout=30,
     ).strip()
-    ros_setup = shlex.quote(f"/opt/ros/{ros_distro}/setup.bash")
-    rmw_export = (
-        f"export RMW_IMPLEMENTATION={shlex.quote(rmw_implementation)}; "
-        if rmw_implementation
-        else ""
-    )
-    command = (
-        f"if [ -f {ros_setup} ]; then source {ros_setup}; fi; "
-        f"{rmw_export}{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
-        f"-r2fuSmokeDoneFile {shlex.quote(done_linux_path)}"
+    command = build_linux_player_command(
+        player_linux_path=player_linux_path,
+        log_linux_path=log_linux_path,
+        done_linux_path=done_linux_path,
+        rmw_implementation=rmw_implementation,
     )
     return subprocess.Popen(
-        ["wsl.exe", "-d", wsl_distro, "--", "bash", "-lc", command],
+        ["wsl.exe", "-d", wsl_distro, "--", "bash", "--noprofile", "--norc", "-c", command],
         cwd=str(WORKSPACE_ROOT),
         text=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+    )
+
+
+def build_linux_player_command(
+    *, player_linux_path: str, log_linux_path: str, done_linux_path: str, rmw_implementation: str | None
+) -> str:
+    clean_environment = [
+        "HOME=/tmp",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    ]
+    if rmw_implementation:
+        clean_environment.append(f"RMW_IMPLEMENTATION={rmw_implementation}")
+    return (
+        "env -i "
+        + " ".join(shlex.quote(value) for value in clean_environment)
+        + " "
+        + f"{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
+        + f"-r2fuSmokeDoneFile {shlex.quote(done_linux_path)}"
     )
 
 

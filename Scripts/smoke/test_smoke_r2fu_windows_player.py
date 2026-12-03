@@ -52,6 +52,19 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
         self.assertEqual(MODULE.EXIT_FAILURE, 1)
         self.assertEqual(MODULE.EXIT_UNVERIFIED, 2)
 
+    def test_linux_player_uses_a_clean_environment_without_ros_profile_sourcing(self) -> None:
+        command = MODULE.build_linux_player_command(
+            player_linux_path="/tmp/player/R2FUPlayerSmoke.x86_64",
+            log_linux_path="/tmp/player.log",
+            done_linux_path="/tmp/done",
+            rmw_implementation="rmw_fastrtps_cpp",
+        )
+
+        self.assertIn("env -i", command)
+        self.assertIn("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", command)
+        self.assertIn("RMW_IMPLEMENTATION=rmw_fastrtps_cpp", command)
+        self.assertNotIn("/opt/ros/", command)
+
     def test_artifact_provenance_reads_sha_from_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             zip_path = pathlib.Path(directory) / "artifact.zip"
