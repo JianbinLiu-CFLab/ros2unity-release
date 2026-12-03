@@ -115,7 +115,9 @@ python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc
 The publisher refuses an existing release rather than overwriting assets. It
 also refuses a remote tag that does not point at the R2FU commit recorded in
 the manifests, and publishes suffixed tags (for example `v1.0.0-rc.1`) as
-GitHub prereleases so they never become the latest release.
+GitHub prereleases so they never become the latest release. `gh release
+create` runs with `--verify-tag`, so a tag removed after the check fails the
+upload instead of being recreated.
 
 `--artifact-root` must contain `<distro>\windows_x86_64\` for Humble, Jazzy and
 Lyrical. The publisher covers the Windows ZIPs only; the WSL2 Linux ZIP is not
@@ -187,9 +189,13 @@ readiness.
 R2FU `build.sh` builds ros2cs in `src/ros2cs` with `--merge-install`, so the
 script runs `colcon test` there with the same flags. The required-plugin check
 does not expect `libssl`/`libcrypto`: R2FU does not ship OpenSSL on Linux, and
-those libraries come from the target system. For a check that does not rely on
-the ROS underlay, run R2FU `docker/check_native_closure.sh` on the plugin
-directory.
+those libraries come from the target system. The closure gate runs R2FU
+`docker/check_native_closure.sh` on the plugin directory: `ldd` under `env -i`
+with only that directory on the search path, failing on unresolved libraries
+and on dependencies that resolve into `/opt` or the WSL work root. The build
+shell has ROS sourced, so a plain `ldd` there would hide missing libraries. The
+R2FU checkout must include that script (`ros2-for-unity` `main` from
+`1809510`).
 
 ## Unity Player Smoke
 
@@ -211,9 +217,12 @@ The Player is launched without `ROS_DISTRO`, `AMENT_PREFIX_PATH`,
 part run through the selected ROS environment wrapper.
 
 Without `--unity-editor`, the script picks the newest Unity 6 Editor under
-`C:\Program Files\Unity\Hub\Editor` that supports the target (for `--target
-linux`, one with Linux Build Support). Pass `--unity-editor` to pin a version;
-the summary JSON records the version used. `--scratch-root` must stay inside
+`C:\Program Files\Unity\Hub\Editor` whose playback engine for the target has
+the selected scripting backend (`Data\PlaybackEngines\<engine>\Variations\<backend>`).
+Linux IL2CPP only picks a 6000.3.x Editor, the line its toolchain packages are
+verified with; with `--unity-editor` set to another version it prints a warning
+and continues. Pass `--unity-editor` to pin a version; the summary JSON records
+the version used. `--scratch-root` must stay inside
 this workspace (for example `.build\smoke\...`).
 
 ### Linux Player smoke
@@ -239,6 +248,9 @@ python .\Scripts\smoke\smoke_r2fu_windows_player.py --ros-distro jazzy --target 
   registers the toolchain only when the packages are already imported and the
   active build target is Linux at startup; a single launch fails with "Unable
   to find an Linux Sysroot".
+- The package import launch always uses UPM, even with `--no-upm`, which only
+  applies to the build launch. The summary records both as `upmMode` (build)
+  and `packageImportUpmMode`.
 
 ## Firewall Helper
 

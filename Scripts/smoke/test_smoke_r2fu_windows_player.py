@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -127,17 +128,44 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
             self.assertEqual(MODULE.artifact_r2fu_commit(zip_path), "abc123")
 
     def test_find_unity_editor_prefers_newest_unity6_with_target_support(self) -> None:
+        # version -> installed (engine, backend) variations
+        editors = {
+            "2019.4.41f2": [("windowsstandalonesupport", "mono"), ("LinuxStandaloneSupport", "mono")],
+            "6000.0.74f1": [("windowsstandalonesupport", "mono"), ("windowsstandalonesupport", "il2cpp")],
+            "6000.3.14f1": [
+                ("windowsstandalonesupport", "mono"),
+                ("windowsstandalonesupport", "il2cpp"),
+                ("LinuxStandaloneSupport", "mono"),
+                ("LinuxStandaloneSupport", "il2cpp"),
+            ],
+            "6000.4.2f1": [("windowsstandalonesupport", "mono"), ("LinuxStandaloneSupport", "mono")],
+            "6000.10.1f1": [
+                ("windowsstandalonesupport", "mono"),
+                ("LinuxStandaloneSupport", "mono"),
+                ("LinuxStandaloneSupport", "il2cpp"),
+            ],
+        }
         with tempfile.TemporaryDirectory() as directory:
             hub = pathlib.Path(directory)
-            for version, linux in (("2019.4.41f2", True), ("6000.0.74f1", False), ("6000.3.14f1", True), ("6000.10.1f1", False)):
+            for version, variations in editors.items():
                 editor = hub / version / "Editor"
-                (editor / "Data" / "PlaybackEngines").mkdir(parents=True)
+                editor.mkdir(parents=True)
                 (editor / "Unity.exe").write_bytes(b"")
-                if linux:
-                    (editor / "Data" / "PlaybackEngines" / "LinuxStandaloneSupport").mkdir()
+                for engine, backend in variations:
+                    (editor / "Data" / "PlaybackEngines" / engine / "Variations" / backend).mkdir(parents=True)
 
-            self.assertEqual(MODULE.find_unity_editor("windows", hub).parts[-3], "6000.10.1f1")
-            self.assertEqual(MODULE.find_unity_editor("linux", hub).parts[-3], "6000.3.14f1")
+            def pick(target: str, backend: str) -> str:
+                return MODULE.find_unity_editor(target, backend, hub).parts[-3]
+
+            self.assertEqual(pick("windows", "mono"), "6000.10.1f1")
+            self.assertEqual(pick("windows", "il2cpp"), "6000.3.14f1")
+            self.assertEqual(pick("linux", "mono"), "6000.10.1f1")
+            # Linux IL2CPP stays on the Editor line its toolchain packages were verified with.
+            self.assertEqual(pick("linux", "il2cpp"), "6000.3.14f1")
+
+            shutil.rmtree(hub / "6000.3.14f1")
+            with self.assertRaisesRegex(FileNotFoundError, "linux il2cpp build support from the verified 6000.3.x line"):
+                pick("linux", "il2cpp")
 
     def test_linux_il2cpp_project_gets_toolchain_packages(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

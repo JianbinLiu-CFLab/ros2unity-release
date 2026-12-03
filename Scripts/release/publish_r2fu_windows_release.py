@@ -305,6 +305,8 @@ def release_command(*, repo: str, release_tag: str, artifacts: list[ReleaseArtif
         "release",
         "create",
         release_tag,
+        # Fail instead of creating a new tag if the checked tag disappeared before upload.
+        "--verify-tag",
         "--repo",
         repo,
         "--title",

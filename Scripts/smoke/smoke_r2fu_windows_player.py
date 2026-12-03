@@ -180,24 +180,48 @@ def unity_version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", version))
 
 
-def find_unity_editor(target: str = "windows", hub_root: Path = Path(r"C:\Program Files\Unity\Hub\Editor")) -> Path:
-    """Return the newest Unity 6 Editor (falling back to older majors) that supports the build target."""
+PLAYBACK_ENGINES = {"windows": "windowsstandalonesupport", "linux": "LinuxStandaloneSupport"}
+# LINUX_IL2CPP_PACKAGES are verified with this Editor line only.
+LINUX_IL2CPP_EDITOR_PREFIX = "6000.3."
+
+
+def editor_version(unity: Path) -> str:
+    return unity.parts[-3] if len(unity.parts) >= 3 else ""
+
+
+def find_unity_editor(
+    target: str = "windows",
+    scripting_backend: str = "mono",
+    hub_root: Path = Path(r"C:\Program Files\Unity\Hub\Editor"),
+) -> Path:
+    """Return the newest Unity 6 Editor (falling back to older majors) with the target and backend modules.
+
+    Linux IL2CPP only picks Editors that match LINUX_IL2CPP_PACKAGES.
+    """
     candidates: list[Path] = []
     if hub_root.exists():
         for unity in hub_root.glob(r"*\Editor\Unity.exe"):
-            if target == "linux" and not (unity.parent / "Data" / "PlaybackEngines" / "LinuxStandaloneSupport").is_dir():
+            engine = unity.parent / "Data" / "PlaybackEngines" / PLAYBACK_ENGINES[target]
+            if not (engine / "Variations" / scripting_backend).is_dir():
+                continue
+            if target == "linux" and scripting_backend == "il2cpp" and not editor_version(unity).startswith(
+                LINUX_IL2CPP_EDITOR_PREFIX
+            ):
                 continue
             candidates.append(unity)
 
     def sort_key(path: Path) -> tuple[int, tuple[int, ...]]:
-        version = path.parts[-3] if len(path.parts) >= 3 else ""
+        version = editor_version(path)
         preferred = 1 if version.startswith("6000.") else 0
         return (preferred, unity_version_key(version))
 
     candidates.sort(key=sort_key, reverse=True)
     if not candidates:
+        verified = ""
+        if target == "linux" and scripting_backend == "il2cpp":
+            verified = f" from the verified {LINUX_IL2CPP_EDITOR_PREFIX}x line"
         raise FileNotFoundError(
-            f"No Unity Editor with {target} build support was found. "
+            f"No Unity Editor with {target} {scripting_backend} build support{verified} was found. "
             "Pass --unity-editor or install the module through Unity Hub."
         )
     return candidates[0]
@@ -900,7 +924,18 @@ def collect_markers(paths: Iterable[Path]) -> dict[str, bool]:
 def main() -> int:
     args = parse_args()
     artifact_zip = require_file(args.artifact_zip, "Artifact ZIP")
-    unity_editor = require_file(args.unity_editor, "Unity Editor") if args.unity_editor else find_unity_editor(args.target)
+    unity_editor = (
+        require_file(args.unity_editor, "Unity Editor")
+        if args.unity_editor
+        else find_unity_editor(args.target, args.scripting_backend)
+    )
+    linux_il2cpp = args.target == "linux" and args.scripting_backend == "il2cpp"
+    if linux_il2cpp and not editor_version(unity_editor).startswith(LINUX_IL2CPP_EDITOR_PREFIX):
+        print(
+            f"warning: {unity_editor} is not a {LINUX_IL2CPP_EDITOR_PREFIX}x Editor; the Linux IL2CPP packages "
+            f"{LINUX_IL2CPP_PACKAGES} are only verified with that line.",
+            file=sys.stderr,
+        )
     scratch_root = ensure_under(args.scratch_root, WORKSPACE_ROOT, "scratch root")
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_root = scratch_root / run_id
@@ -924,6 +959,8 @@ def main() -> int:
         "unityVersion": unity_version(unity_editor),
         "target": args.target,
         "upmMode": "disabled" if args.no_upm else "enabled",
+        # Linux IL2CPP imports its toolchain packages through UPM before the build, even with --no-upm.
+        "packageImportUpmMode": "enabled" if linux_il2cpp else None,
         "scratchRoot": str(run_root),
         "topic": topic,
         "payload": payload,
@@ -968,7 +1005,6 @@ def main() -> int:
         summary["projectRoot"] = str(project_root)
         summary["playerPath"] = str(player_exe)
 
-        linux_il2cpp = args.target == "linux" and args.scripting_backend == "il2cpp"
         if linux_il2cpp:
             # The Editor registers sysroot/toolchain packages at startup, for the active build target, and
             # only when their assemblies already exist. Switching the target inside the build session is
