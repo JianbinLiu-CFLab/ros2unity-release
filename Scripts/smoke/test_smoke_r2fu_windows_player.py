@@ -34,9 +34,23 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
 
             self.assertIn(MODULE.MARKER_SAME_PROCESS_LIFECYCLE, behaviour)
             self.assertIn("DestroyNow", behaviour)
+            self.assertIn("NativeReleaseResult.TerminalFailure", behaviour)
+            self.assertIn("RetryPendingContextShutdown", behaviour)
             self.assertIn(MODULE.MARKER_INTERNAL_PUBSUB, behaviour)
+            self.assertNotIn("smoke.AddComponent<ROS2UnityComponent>()", builder)
             self.assertIn("BuildTarget.StandaloneLinux64", builder)
             self.assertIn("SetScriptingBackend", builder)
+
+    def test_player_and_echo_nonzero_exit_codes_fail(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "External echo failed with exit code 7"):
+            MODULE.require_success_exit_code(7, "External echo")
+        with self.assertRaisesRegex(RuntimeError, "Player failed with exit code 3"):
+            MODULE.require_success_exit_code(3, "Player")
+
+    def test_exit_codes_distinguish_unverified_linux_from_failure(self) -> None:
+        self.assertEqual(MODULE.EXIT_SUCCESS, 0)
+        self.assertEqual(MODULE.EXIT_FAILURE, 1)
+        self.assertEqual(MODULE.EXIT_UNVERIFIED, 2)
 
     def test_artifact_provenance_reads_sha_from_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
