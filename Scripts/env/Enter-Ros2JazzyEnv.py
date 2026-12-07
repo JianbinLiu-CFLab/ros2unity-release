@@ -41,6 +41,7 @@ BLOCKED_PATH_TOKENS = (
     "conda",
     "mambaforge",
     "miniforge",
+    "mingw64",
     "python27",
     "python36",
     "python37",
