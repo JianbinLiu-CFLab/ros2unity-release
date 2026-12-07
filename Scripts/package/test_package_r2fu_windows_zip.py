@@ -108,7 +108,8 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
             asset_dir = root / "Ros2ForUnity"
             write_required_asset_files(asset_dir)
             validation_summary = root / "validation-summary.json"
-            validation_summary.write_text("{}", encoding="utf-8")
+            toolchain = {"vsVersion": "2022", "cl": "cl.exe", "clFileVersion": "14.44.35207.1"}
+            validation_summary.write_text(json.dumps({"toolchain": toolchain}), encoding="utf-8-sig")
 
             output_dir = root / "out"
             result = module.package_asset(
@@ -170,6 +171,7 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
             self.assertIn("commit", manifest["ros2cs"])
             self.assertIn("dirty", manifest["ros2cs"])
             self.assertEqual(manifest["validation"]["summaryPath"], str(validation_summary))
+            self.assertEqual(manifest["toolchain"], toolchain)
 
     def test_required_check_reports_missing_closure_files(self):
         module = load_module()

@@ -167,6 +167,7 @@ $pluginRoot = Join-Path -Path $assetRoot -ChildPath "Plugins"
 $script:Rows = New-Object System.Collections.Generic.List[object]
 $script:SubstMappings = New-Object System.Collections.Generic.List[object]
 $script:SubstExecutable = $null
+$script:Toolchain = $null
 $script:SubstDriveCandidates = @("R", "S", "T", "U", "V", "W", "X", "Y", "Z", "Q", "P", "O", "N", "M", "L", "K", "J", "I", "H", "G", "F")
 $script:PathMapping = [ordered]@{
     enabled = $false
@@ -664,9 +665,11 @@ function New-OwnedSubstDrive {
 
     $substExecutable = Get-SubstExecutable
     $attempts = New-Object System.Collections.Generic.List[string]
+    # GetDrives reads the drive table only; Test-Path on a disconnected network drive blocks for minutes.
+    $usedDrives = @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 2).ToUpperInvariant() })
     foreach ($letter in $script:SubstDriveCandidates) {
         $drive = "$letter`:"
-        if ($null -ne (Get-SubstDriveTarget -Drive $drive) -or (Test-Path -LiteralPath "$drive\")) {
+        if ($usedDrives -contains $drive -or $null -ne (Get-SubstDriveTarget -Drive $drive)) {
             continue
         }
 
@@ -851,6 +854,21 @@ try {
         -WorkingDirectory $workspaceRoot `
         -Executable (Resolve-RequiredCommand -Name "python" -Hint "Install Python or run from a terminal where Python is on PATH.") `
         -Arguments @($envScript, "--temp-root", $mappedTempRoot, "--check")
+    $envCheckLog = Join-Path -Path $reportRoot -ChildPath ((("$RosDistro environment check") -replace "[^A-Za-z0-9_.-]", "_") + ".log")
+    if (Test-Path -LiteralPath $envCheckLog) {
+        $envInfo = @{}
+        foreach ($line in Get-Content -LiteralPath $envCheckLog) {
+            if ($line -match "^(VS_VERSION|VSDEVCMD|CL)=(.*)$") {
+                $envInfo[$Matches[1]] = $Matches[2].Trim()
+            }
+        }
+        $script:Toolchain = [ordered]@{
+            vsVersion = $envInfo["VS_VERSION"]
+            vsDevCmd = $envInfo["VSDEVCMD"]
+            cl = $envInfo["CL"]
+            clFileVersion = if ($envInfo["CL"] -and (Test-Path -LiteralPath $envInfo["CL"])) { (Get-Item -LiteralPath $envInfo["CL"]).VersionInfo.FileVersion } else { $null }
+        }
+    }
 
     if (-not $SkipBuild) {
         Invoke-RosCommand `
@@ -934,6 +952,7 @@ finally {
         reportRoot = $reportRoot
         parallelWorkers = $ParallelWorkers
         pathMapping = $script:PathMapping
+        toolchain = $script:Toolchain
         rows = $script:Rows
     }
     try {
