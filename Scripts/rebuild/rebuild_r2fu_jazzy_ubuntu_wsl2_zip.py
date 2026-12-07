@@ -152,6 +152,20 @@ def write_lf_script(path: pathlib.Path, content: str) -> None:
     path.write_text(content.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
 
 
+# Copies the licence files into the staged asset and zips it. Needs R2FU_WORK and ZIP_PATH; PYTHON3 only
+# matters when `zip` is missing. Kept separate so tests can run it on a fixture tree.
+PACKAGE_ZIP_SHELL = """cd "$R2FU_WORK/install/asset"
+# The licence, the notice and the third-party notices go into the package, as in create_unity_package.
+cp "$R2FU_WORK/LICENSE.AL2" "$R2FU_WORK/NOTICE" "$R2FU_WORK/THIRD_PARTY_NOTICES.md" Ros2ForUnity/ || exit 3
+echo "==> package artifact: $ZIP_PATH"
+if command -v zip >/dev/null 2>&1; then
+  zip -q -r "$ZIP_PATH" Ros2ForUnity
+else
+  "${PYTHON3:-python3}" -m zipfile -c "$ZIP_PATH" Ros2ForUnity
+fi
+"""
+
+
 def build_wsl_script(
     *,
     workspace_name: str,
@@ -296,16 +310,7 @@ ZIP_PATH="$OUTPUT_DIR/$ARTIFACT_BASENAME.zip"
 SHA_PATH="$OUTPUT_DIR/$ARTIFACT_BASENAME.sha256.txt"
 MANIFEST_INPUT="$LOGS_DIR/$ARTIFACT_BASENAME.wsl-summary.json"
 rm -f "$ZIP_PATH" "$SHA_PATH" "$MANIFEST_INPUT"
-cd "$R2FU_WORK/install/asset"
-# The licence, the notice and the third-party notices go into the package, as in create_unity_package.
-cp "$R2FU_WORK/LICENSE.AL2" "$R2FU_WORK/NOTICE" "$R2FU_WORK/THIRD_PARTY_NOTICES.md" Ros2ForUnity/ || exit 3
-echo "==> package artifact: $ZIP_PATH"
-if command -v zip >/dev/null 2>&1; then
-  zip -q -r "$ZIP_PATH" Ros2ForUnity
-else
-  python3 -m zipfile -c "$ZIP_PATH" Ros2ForUnity
-fi
-sha256sum "$ZIP_PATH" | sed "s#  .*#  $ARTIFACT_BASENAME.zip#" > "$SHA_PATH"
+{PACKAGE_ZIP_SHELL}sha256sum "$ZIP_PATH" | sed "s#  .*#  $ARTIFACT_BASENAME.zip#" > "$SHA_PATH"
 
 export ASSET LINUX_PLUGINS MANIFEST_INPUT R2FU_WORK ZIP_PATH LDD_LOG
 python3 - <<'PY'

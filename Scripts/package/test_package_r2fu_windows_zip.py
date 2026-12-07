@@ -5,7 +5,7 @@
 # Modifications by Jianbin Liu:
 # - Added manifest coverage for release-critical staged DLL hashes.
 # - Keeps package-test fixtures below the workspace-owned .build directory.
-# - Covers the licence, notice and third-party notices added to the zip.
+# - Covers the licence, notice and third-party notices added to the zip, including --r2fu-root.
 
 import importlib.util
 import json
@@ -223,6 +223,25 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
                     ros2_for_unity_root=r2fu_root,
                 )
             self.assertFalse((root / "out" / f"{module.DEFAULT_ARTIFACT_BASENAME}.zip").exists())
+
+    def test_cli_r2fu_root_supplies_the_licence_files(self):
+        module = load_module()
+
+        with workspace_tempdir() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            asset_dir = root / "Ros2ForUnity"
+            write_required_asset_files(asset_dir)
+            r2fu_root = root / "worktree-a"
+            write_legal_files(r2fu_root)
+            (r2fu_root / "NOTICE").write_text("worktree A notice", encoding="utf-8")
+
+            self.assertEqual(module.main([
+                "--asset-dir", str(asset_dir), "--output-dir", str(root / "out"), "--no-backup",
+                "--skip-required-check", "--r2fu-root", str(r2fu_root),
+            ]), 0)
+
+            with zipfile.ZipFile(root / "out" / f"{module.DEFAULT_ARTIFACT_BASENAME}.zip") as archive:
+                self.assertEqual(archive.read("Ros2ForUnity/NOTICE"), b"worktree A notice")
 
     def test_package_asset_records_explicit_source_roots(self):
         module = load_module()

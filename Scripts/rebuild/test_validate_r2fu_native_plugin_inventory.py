@@ -133,6 +133,47 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertIn("Native plugin directory not found", json.loads(report.read_text(encoding="utf-8"))["error"])
 
+    def make_asset(self, root: pathlib.Path, names: list[str]) -> pathlib.Path:
+        asset = root / "Ros2ForUnity"
+        (asset / "Plugins/Windows/x86_64").mkdir(parents=True)
+        for name in names:
+            (asset / "Plugins/Windows/x86_64" / name).write_bytes(b"dll")
+        return asset
+
+    def test_main_without_baseline_rejects_forbidden_dll(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            asset = self.make_asset(root, ["rcl.dll", "libssl-1_1-x64.dll", "libcrypto-3-x64.dll"])
+            report = root / "inventory.json"
+
+            result = MODULE.main(["--asset-dir", str(asset), "--ros-distro", "humble", "--report", str(report)])
+
+            self.assertEqual(result, 1)
+            written = json.loads(report.read_text(encoding="utf-8"))
+            self.assertIsNone(written["baseline"])
+            self.assertEqual(written["forbidden"], ["Plugins/Windows/x86_64/libcrypto-3-x64.dll"])
+
+    def test_main_without_baseline_accepts_clean_asset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            asset = self.make_asset(root, ["rcl.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll"])
+            report = root / "inventory.json"
+
+            result = MODULE.main(["--asset-dir", str(asset), "--ros-distro", "jazzy", "--report", str(report)])
+
+            self.assertEqual(result, 0)
+            written = json.loads(report.read_text(encoding="utf-8"))
+            self.assertIsNone(written["baseline"])
+            self.assertEqual(written["actualNativeDllCount"], 3)
+
+    def test_expected_zip_needs_expected_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            asset = self.make_asset(root, ["rcl.dll"])
+            with self.assertRaises(SystemExit):
+                MODULE.main(["--asset-dir", str(asset), "--ros-distro", "jazzy",
+                             "--expected-zip", str(root / "x.zip"), "--report", str(root / "r.json")])
+
 
 if __name__ == "__main__":
     unittest.main()

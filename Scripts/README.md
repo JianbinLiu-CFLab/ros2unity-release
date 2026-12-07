@@ -141,6 +141,18 @@ ladder:
 - runs managed/native asset sanity checks
 - writes a validation summary JSON under `.build\reports`
 
+The native plugin inventory compares the staged DLLs with the release ZIP named in
+`Scripts\rebuild\native_inventory_baseline.json` (tag, local path and SHA-256 per
+distro). Restore a missing baseline with:
+
+```powershell
+python .\Scripts\rebuild\fetch_r2fu_inventory_baseline.py --ros-distro all
+```
+
+The script accepts a ZIP only when its SHA-256 equals the pin and never replaces a
+local ZIP with another hash. Without the baseline the validation still rejects
+DLLs from the other OpenSSL line and prints the restore command.
+
 The zip step happens after validation, inside `rebuild_r2fu_windows_zip.py`, via:
 
 ```text
