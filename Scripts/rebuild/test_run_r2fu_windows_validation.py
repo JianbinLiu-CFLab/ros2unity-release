@@ -2,11 +2,14 @@
 #
 # Modifications by Jianbin Liu:
 # - Added regression coverage for transparent Windows long-path subst-drive mapping.
+# - Added coverage for the cached-compiler gate and the dry-run toolchain record.
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -84,6 +87,7 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
         self.assertEqual(pathlib.Path(summary["runRoot"]), run_root)
         self.assertEqual(pathlib.Path(summary["r2fuRoot"]), r2fu_root)
         self.assertEqual(pathlib.Path(summary["ros2csRoot"]), ros2cs_root)
+        self.assertIsNone(summary["toolchain"], "a dry run builds nothing, so it records no toolchain")
         path_mapping = summary["pathMapping"]
         self.assertTrue(path_mapping["enabled"])
         self.assertEqual(path_mapping["mode"], "subst")
@@ -114,6 +118,46 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
         ):
             drive = pathlib.PureWindowsPath(mapped_root).drive.upper()
             self.assertNotIn(f"{drive}\\: =>", subst_output)
+
+    def run_cached_compiler_gate(self, cached_compiler, selected_compiler):
+        text = VALIDATION_SCRIPT.read_text(encoding="utf-8-sig")
+        function = re.search(r"^function Assert-CachedCompilersMatch \{.*?^\}$", text, re.MULTILINE | re.DOTALL).group(0)
+        with tempfile.TemporaryDirectory() as directory:
+            cache_dir = pathlib.Path(directory) / "build" / "ros2cs_core"
+            cache_dir.mkdir(parents=True)
+            (cache_dir / "CMakeCache.txt").write_text(
+                f"CMAKE_CXX_COMPILER:FILEPATH={cached_compiler}\nCMAKE_C_COMPILER:FILEPATH={cached_compiler}\n",
+                encoding="utf-8",
+            )
+            script = pathlib.Path(directory) / "gate.ps1"
+            script.write_text(
+                "$ErrorActionPreference = 'Stop'\n" + function + "\n"
+                f"Assert-CachedCompilersMatch -BuildBase '{pathlib.Path(directory) / 'build'}' -SelectedCompiler '{selected_compiler}'\n",
+                encoding="utf-8",
+            )
+            return subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_cached_compiler_gate_accepts_the_selected_compiler(self):
+        completed = self.run_cached_compiler_gate(
+            "C:/VS/2022/VC/Tools/MSVC/14.44/bin/Hostx64/x64/cl.exe",
+            r"c:\vs\2022\VC\Tools\MSVC\14.44\bin\Hostx64\x64\cl.exe",
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    def test_cached_compiler_gate_rejects_another_compiler(self):
+        completed = self.run_cached_compiler_gate(
+            "C:/VS/18/VC/Tools/MSVC/14.51/bin/Hostx64/x64/cl.exe",
+            r"C:\VS\2022\VC\Tools\MSVC\14.44\bin\Hostx64\x64\cl.exe",
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        output = completed.stdout + completed.stderr
+        self.assertIn("Toolchain mismatch", output)
+        self.assertIn("-Clean", output)
 
 
 if __name__ == "__main__":

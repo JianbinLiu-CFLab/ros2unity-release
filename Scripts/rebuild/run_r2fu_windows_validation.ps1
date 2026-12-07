@@ -8,6 +8,7 @@ Modifications by Jianbin Liu:
 - Added isolated source and run-root parameters for parallel release matrix execution.
 - Treats ParallelWorkers as the bounded native-job limit for one isolated R2FU child.
 - Added owned subst-drive mappings so MSVC receives short logical paths while artifacts remain at long physical paths.
+- Recorded the Visual Studio toolchain of runs that build, and failed fast on CMake caches built by another compiler.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -765,6 +766,30 @@ foreach ($pathInfo in @(
     Assert-PathUnder -Path $pathInfo.Path -Root $workspaceRoot -Label $pathInfo.Label
 }
 
+function Assert-CachedCompilersMatch {
+    param(
+        [Parameter(Mandatory = $true)][string]$BuildBase,
+        [Parameter(Mandatory = $true)][string]$SelectedCompiler
+    )
+
+    # An incremental build reuses each CMakeCache.txt, whose compiler wins over the selected environment.
+    $selected = [System.IO.Path]::GetFullPath($SelectedCompiler)
+    $mismatches = @()
+    foreach ($cache in Get-ChildItem -LiteralPath $BuildBase -Filter "CMakeCache.txt" -File -Recurse -Depth 2 -ErrorAction SilentlyContinue) {
+        foreach ($line in Get-Content -LiteralPath $cache.FullName) {
+            if ($line -match "^CMAKE_(C|CXX)_COMPILER:[A-Z]+=(.+)$") {
+                $cached = [System.IO.Path]::GetFullPath($Matches[2].Trim())
+                if (-not [string]::Equals($cached, $selected, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $mismatches += "  $($cache.FullName): $cached"
+                }
+            }
+        }
+    }
+    if ($mismatches.Count -gt 0) {
+        throw ("Toolchain mismatch: the selected compiler is $selected, but existing CMake caches use another compiler. Re-run with -Clean.`n" + ($mismatches -join "`n"))
+    }
+}
+
 Require-Path -Path $r2fuRoot -Label "ros2-for-unity repository"
 Require-Path -Path $ros2csRoot -Label "ros2cs repository"
 Require-Path -Path $envScript -Label "$RosDistro environment wrapper"
@@ -855,18 +880,23 @@ try {
         -Executable (Resolve-RequiredCommand -Name "python" -Hint "Install Python or run from a terminal where Python is on PATH.") `
         -Arguments @($envScript, "--temp-root", $mappedTempRoot, "--check")
     $envCheckLog = Join-Path -Path $reportRoot -ChildPath ((("$RosDistro environment check") -replace "[^A-Za-z0-9_.-]", "_") + ".log")
-    if (Test-Path -LiteralPath $envCheckLog) {
+    # The toolchain describes binaries this run builds: a dry run reads no fresh check and -SkipBuild builds nothing.
+    if (-not $DryRun -and -not $SkipBuild) {
         $envInfo = @{}
         foreach ($line in Get-Content -LiteralPath $envCheckLog) {
             if ($line -match "^(VS_VERSION|VSDEVCMD|CL)=(.*)$") {
                 $envInfo[$Matches[1]] = $Matches[2].Trim()
             }
         }
+        if (-not $envInfo["CL"]) {
+            throw "$RosDistro environment check did not report the selected cl.exe. See $envCheckLog"
+        }
+        Assert-CachedCompilersMatch -BuildBase $buildBase -SelectedCompiler $envInfo["CL"]
         $script:Toolchain = [ordered]@{
             vsVersion = $envInfo["VS_VERSION"]
             vsDevCmd = $envInfo["VSDEVCMD"]
             cl = $envInfo["CL"]
-            clFileVersion = if ($envInfo["CL"] -and (Test-Path -LiteralPath $envInfo["CL"])) { (Get-Item -LiteralPath $envInfo["CL"]).VersionInfo.FileVersion } else { $null }
+            clFileVersion = if (Test-Path -LiteralPath $envInfo["CL"]) { (Get-Item -LiteralPath $envInfo["CL"]).VersionInfo.FileVersion } else { $null }
         }
     }
 
