@@ -7,6 +7,7 @@
 # Modifications by Jianbin Liu:
 # - Validates ZIP, checksum, manifest, source provenance, and packaged metadata before upload.
 # - Verifies release-critical DLL bytes inside the ZIP against the manifest.
+# - Requires the licence, notice and third-party notices inside each ZIP.
 
 """Publish a provenance-verified Ros2ForUnity Windows GitHub release."""
 
@@ -40,6 +41,11 @@ ROS2CS_METADATA_PATHS = (
 RUNTIME_BINARY_HASHES_KEY = "runtimeBinaryHashes"
 REQUIRED_RUNTIME_BINARY_HASHES = (
     "Plugins/ros2cs_common.dll",
+)
+REQUIRED_LEGAL_FILES = (
+    f"{ARCHIVE_ROOT}/LICENSE.AL2",
+    f"{ARCHIVE_ROOT}/NOTICE",
+    f"{ARCHIVE_ROOT}/THIRD_PARTY_NOTICES.md",
 )
 
 
@@ -219,6 +225,28 @@ def validate_archive_binary_hashes(zip_path: pathlib.Path, expected_hashes: dict
         raise RuntimeError(f"Release ZIP runtime binary validation failed for '{zip_path}':\n{detail}")
 
 
+def validate_archive_legal_files(zip_path: pathlib.Path) -> None:
+    """Require exactly one non-empty entry for each licence and notice file."""
+    errors = []
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            entries = archive.infolist()
+            for archive_path in REQUIRED_LEGAL_FILES:
+                matches = [entry for entry in entries if entry.filename == archive_path]
+                if not matches:
+                    errors.append(f"Release ZIP is missing '{archive_path}'.")
+                elif len(matches) > 1:
+                    errors.append(f"Release ZIP has {len(matches)} entries named '{archive_path}'.")
+                elif matches[0].file_size == 0:
+                    errors.append(f"Release ZIP entry '{archive_path}' is empty.")
+    except (OSError, zipfile.BadZipFile) as error:
+        raise RuntimeError(f"Cannot read release ZIP '{zip_path}': {error}") from error
+
+    if errors:
+        detail = "\n".join(f"  - {error}" for error in errors)
+        raise RuntimeError(f"Release ZIP licence validation failed for '{zip_path}':\n{detail}")
+
+
 def validate_release_artifact(
     artifact_root: pathlib.Path,
     ros_distro: str,
@@ -276,6 +304,7 @@ def validate_release_artifact(
         ros2_for_unity_sha=ros2_for_unity_sha,
     )
     validate_archive_binary_hashes(zip_path, runtime_binary_hashes)
+    validate_archive_legal_files(zip_path)
     return ReleaseArtifact(ros_distro, zip_path, sha256_path, manifest_path, ros2cs_sha, ros2_for_unity_sha)
 
 

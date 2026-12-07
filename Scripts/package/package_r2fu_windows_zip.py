@@ -7,6 +7,7 @@
 # - Records release-critical staged DLL hashes in the artifact manifest.
 # - Records isolated worktree source roots when a parallel release matrix supplies them.
 # - Adds the ROS2 For Unity licence, notice and third-party notices to the zip.
+# - --r2fu-root selects the checkout that supplies them for standalone CLI runs.
 
 """Package the staged Ros2ForUnity Windows asset as a release zip."""
 
@@ -513,6 +514,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--no-backup", action="store_true", help="Overwrite current outputs instead of moving them to backup_<timestamp>.")
     parser.add_argument("--skip-required-check", action="store_true", help="Do not fail when the standard Windows DLL spot-check files are absent.")
     parser.add_argument("--validation-summary-path", type=pathlib.Path, default=None, help="Optional full validation summary JSON to record in the manifest.")
+    parser.add_argument("--r2fu-root", type=pathlib.Path, default=None, help="ros2-for-unity checkout the asset was built from; its LICENSE.AL2, NOTICE and THIRD_PARTY_NOTICES.md go into the zip. Default: the workspace checkout.")
     return parser.parse_args(argv)
 
 
@@ -527,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         backup_existing=not args.no_backup,
         check_required=not args.skip_required_check,
         validation_summary_path=args.validation_summary_path,
+        ros2_for_unity_root=args.r2fu_root,
     )
     print(f"ZIP:      {result.zip_path}")
     print(f"SHA256:   {result.sha256}")

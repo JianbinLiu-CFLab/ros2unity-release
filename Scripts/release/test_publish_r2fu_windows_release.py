@@ -6,11 +6,13 @@
 #
 # Modifications by Jianbin Liu:
 # - Rejects ZIPs whose release-critical DLL bytes differ from the manifest.
+# - Rejects ZIPs without exactly one non-empty licence, notice and third-party notices entry.
 
 """Regression tests for the R2FU Windows release publisher."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -18,6 +20,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import warnings
 from unittest import mock
 import zipfile
 
@@ -64,6 +67,8 @@ def write_release_artifact(
         archive.writestr("Ros2ForUnity/Plugins/metadata_ros2cs.xml", ros2cs_metadata)
         archive.writestr("Ros2ForUnity/Plugins/Windows/x86_64/metadata_ros2cs.xml", ros2cs_metadata)
         archive.writestr("Ros2ForUnity/Plugins/ros2cs_common.dll", b"ros2cs-common-assembly")
+        for legal_path in module.REQUIRED_LEGAL_FILES:
+            archive.writestr(legal_path, "text of " + legal_path)
 
     digest = module.sha256_file(zip_path)
     (output_dir / artifact_name.replace(".zip", ".sha256.txt")).write_text(
@@ -107,6 +112,25 @@ def replace_archive_entry(zip_path: pathlib.Path, archive_path: str, contents: b
         for entry in source.infolist():
             target.writestr(entry, contents if entry.filename == archive_path else source.read(entry.filename))
     os.replace(temporary_path, zip_path)
+
+
+def rewrite_archive(zip_path: pathlib.Path, change) -> None:
+    """Rewrite the ZIP through `change(entries)`, a list of (name, bytes) pairs, then refresh sidecar and manifest."""
+    with zipfile.ZipFile(zip_path) as source:
+        entries = [(entry.filename, source.read(entry.filename)) for entry in source.infolist()]
+    entries = change(entries)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with zipfile.ZipFile(zip_path, "w") as target:
+            for name, contents in entries:
+                target.writestr(name, contents)
+    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    zip_path.with_name(zip_path.name.replace(".zip", ".sha256.txt")).write_text(
+        f"{digest}  {zip_path.name}\n", encoding="utf-8")
+    manifest_path = zip_path.with_name(zip_path.name.replace(".zip", ".manifest.json"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["sha256"] = digest
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
 class PublishR2FUWindowsReleaseTests(unittest.TestCase):
@@ -229,6 +253,46 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
             with self.assertRaisesRegex(RuntimeError, "runtime binary validation failed"):
+                module.validate_release_artifacts(artifact_root, self.release_tag)
+
+    def jazzy_zip(self, artifact_root: pathlib.Path) -> pathlib.Path:
+        return artifact_root / "jazzy" / "windows_x86_64" / "Ros2ForUnity_jazzy_standalone_windows_x86_64.zip"
+
+    def test_rejects_archive_without_each_licence_file(self):
+        module = load_module()
+
+        for legal_path in module.REQUIRED_LEGAL_FILES:
+            with self.subTest(legal_path), tempfile.TemporaryDirectory() as directory:
+                artifact_root = pathlib.Path(directory)
+                self.write_all_artifacts(module, artifact_root)
+                rewrite_archive(self.jazzy_zip(artifact_root),
+                                lambda entries: [entry for entry in entries if entry[0] != legal_path])
+
+                with self.assertRaisesRegex(RuntimeError, f"licence validation failed(.|\n)*missing '{legal_path}'"):
+                    module.validate_release_artifacts(artifact_root, self.release_tag)
+
+    def test_rejects_archive_with_empty_notice(self):
+        module = load_module()
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            self.write_all_artifacts(module, artifact_root)
+            rewrite_archive(self.jazzy_zip(artifact_root), lambda entries: [
+                (name, b"" if name == "Ros2ForUnity/NOTICE" else contents) for name, contents in entries])
+
+            with self.assertRaisesRegex(RuntimeError, "'Ros2ForUnity/NOTICE' is empty"):
+                module.validate_release_artifacts(artifact_root, self.release_tag)
+
+    def test_rejects_archive_with_duplicate_notice(self):
+        module = load_module()
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            self.write_all_artifacts(module, artifact_root)
+            rewrite_archive(self.jazzy_zip(artifact_root),
+                            lambda entries: entries + [("Ros2ForUnity/NOTICE", b"stale asset notice")])
+
+            with self.assertRaisesRegex(RuntimeError, "2 entries named 'Ros2ForUnity/NOTICE'"):
                 module.validate_release_artifacts(artifact_root, self.release_tag)
 
     def test_release_command_uploads_zip_checksums_and_manifests(self):

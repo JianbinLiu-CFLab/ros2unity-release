@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Jianbin Liu.
 # SPDX-License-Identifier: Apache-2.0
+#
+# Modifications by Jianbin Liu:
+# - The forbidden OpenSSL check also runs without a baseline ZIP.
 
 """Validate the per-distro native Windows plugin inventory for an R2FU asset."""
 
@@ -79,6 +82,26 @@ def forbidden_entries(inventory: dict[str, str], ros_distro: str) -> list[str]:
     )
 
 
+def validate_forbidden_only(*, asset_dir: pathlib.Path, ros_distro: str) -> dict[str, object]:
+    """Check the staged DLLs for the other distro's OpenSSL when no baseline ZIP is available."""
+    if ros_distro not in FORBIDDEN_PREFIXES:
+        raise InventoryError(f"Unsupported ROS distro: {ros_distro}")
+    actual = inventory_from_asset(asset_dir)
+    report = {
+        "rosDistro": ros_distro,
+        "assetDir": str(asset_dir),
+        "baseline": None,
+        "actualNativeDllCount": len(actual),
+        "forbidden": forbidden_entries(actual, ros_distro),
+        "effectivePath": os.environ.get("PATH", ""),
+    }
+    if report["forbidden"]:
+        raise InventoryError(
+            f"Staged native plugins contain forbidden {ros_distro} DLLs: {', '.join(report['forbidden'])}", report
+        )
+    return report
+
+
 def validate_inventory(
     *, asset_dir: pathlib.Path, expected_zip: pathlib.Path, expected_sha256: str, ros_distro: str
 ) -> dict[str, object]:
@@ -124,28 +147,34 @@ def validate_inventory(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--asset-dir", type=pathlib.Path, required=True)
-    parser.add_argument("--expected-zip", type=pathlib.Path, required=True)
-    parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--expected-zip", type=pathlib.Path, help="Baseline ZIP; without it only forbidden DLLs are checked.")
+    parser.add_argument("--expected-sha256")
     parser.add_argument("--ros-distro", choices=tuple(FORBIDDEN_PREFIXES), required=True)
     parser.add_argument("--report", type=pathlib.Path, required=True)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if (args.expected_zip is None) != (args.expected_sha256 is None):
+        parser.error("--expected-zip and --expected-sha256 go together")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        report = validate_inventory(
-            asset_dir=args.asset_dir.resolve(),
-            expected_zip=args.expected_zip.resolve(),
-            expected_sha256=args.expected_sha256,
-            ros_distro=args.ros_distro,
-        )
+        if args.expected_zip is None:
+            report = validate_forbidden_only(asset_dir=args.asset_dir.resolve(), ros_distro=args.ros_distro)
+        else:
+            report = validate_inventory(
+                asset_dir=args.asset_dir.resolve(),
+                expected_zip=args.expected_zip.resolve(),
+                expected_sha256=args.expected_sha256,
+                ros_distro=args.ros_distro,
+            )
     except InventoryError as error:
         report = error.report or {
             "rosDistro": args.ros_distro,
-            "expectedZip": str(args.expected_zip.resolve()),
+            "expectedZip": str(args.expected_zip.resolve()) if args.expected_zip else None,
             "assetDir": str(args.asset_dir.resolve()),
-            "expectedZipSha256": args.expected_sha256.lower(),
+            "expectedZipSha256": args.expected_sha256.lower() if args.expected_sha256 else None,
             "effectivePath": os.environ.get("PATH", ""),
             "error": str(error),
         }
