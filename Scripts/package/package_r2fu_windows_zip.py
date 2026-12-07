@@ -6,6 +6,7 @@
 # - Added opt-in release metadata provenance validation.
 # - Records release-critical staged DLL hashes in the artifact manifest.
 # - Records isolated worktree source roots when a parallel release matrix supplies them.
+# - Adds the ROS2 For Unity licence, notice and third-party notices to the zip.
 
 """Package the staged Ros2ForUnity Windows asset as a release zip."""
 
@@ -28,6 +29,8 @@ DEFAULT_ARTIFACT_BASENAME = "Ros2ForUnity_jazzy_standalone_windows_x86_64"
 DEFAULT_ROS_DISTRO = "jazzy"
 DEFAULT_PLATFORM = "windows_x86_64"
 PACKAGE_KIND = "standalone_unity_asset_zip"
+# Taken from the ROS2 For Unity checkout root, as create_unity_package does for unitypackages.
+LEGAL_FILES = ("LICENSE.AL2", "NOTICE", "THIRD_PARTY_NOTICES.md")
 # A release zip carries one R2FU identity file and three deployed ros2cs copies.
 ROS2_FOR_UNITY_METADATA_PATH = pathlib.PurePosixPath("metadata_ros2_for_unity.xml")
 ROS2CS_METADATA_PATHS = [
@@ -185,12 +188,23 @@ def relative_zip_name(asset_dir: pathlib.Path, file_path: pathlib.Path) -> str:
     return f"StreamingAssets/{relative}"
 
 
-def write_zip(asset_dir: pathlib.Path, zip_path: pathlib.Path) -> int:
-    files = iter_package_files(asset_dir)
+def legal_files(ros2_for_unity_root: pathlib.Path) -> list[pathlib.Path]:
+    paths = [ros2_for_unity_root / name for name in LEGAL_FILES]
+    missing = [str(path) for path in paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError("ROS2 For Unity licence files not found: " + ", ".join(missing))
+    return paths
+
+
+def write_zip(asset_dir: pathlib.Path, zip_path: pathlib.Path, legal: list[pathlib.Path] | None = None) -> int:
+    """Zip the asset; each legal file goes to the asset root and replaces an asset file of the same name."""
+    legal_entries = {f"{asset_dir.name}/{path.name}": path for path in legal or []}
+    entries = {relative_zip_name(asset_dir, path): path for path in iter_package_files(asset_dir)}
+    entries.update(legal_entries)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for file_path in files:
-            archive.write(file_path, relative_zip_name(asset_dir, file_path))
-    return len(files)
+        for name in sorted(entries):
+            archive.write(entries[name], name)
+    return len(entries)
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -416,6 +430,7 @@ def write_manifest(
         },
         "boundaries": [
             "Zip was generated from ros2-for-unity/install/asset/Ros2ForUnity.",
+            "LICENSE.AL2, NOTICE and THIRD_PARTY_NOTICES.md in Ros2ForUnity/ come from the ros2-for-unity source root.",
             "SHA256 identifies this packaging snapshot.",
             "Unity Editor Play/Stop runtime smoke is not run by this packaging script.",
         ],
@@ -455,6 +470,7 @@ def package_asset(
 
     if check_required:
         validate_runtime_closure(asset_dir, ros_distro)
+    legal = legal_files((ros2_for_unity_root or source_repo("ros2-for-unity")).resolve())
 
     output_dir.mkdir(parents=True, exist_ok=True)
     zip_path = output_dir / f"{artifact_basename}.zip"
@@ -465,7 +481,7 @@ def package_asset(
     if backup_existing:
         backup_dir = backup_existing_outputs([zip_path, sha256_path, manifest_path], output_dir)
 
-    zip_entry_count = write_zip(asset_dir, zip_path)
+    zip_entry_count = write_zip(asset_dir, zip_path, legal)
     digest = sha256_file(zip_path)
     sha256_path.write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
     write_manifest(

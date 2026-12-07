@@ -297,6 +297,8 @@ SHA_PATH="$OUTPUT_DIR/$ARTIFACT_BASENAME.sha256.txt"
 MANIFEST_INPUT="$LOGS_DIR/$ARTIFACT_BASENAME.wsl-summary.json"
 rm -f "$ZIP_PATH" "$SHA_PATH" "$MANIFEST_INPUT"
 cd "$R2FU_WORK/install/asset"
+# The licence, the notice and the third-party notices go into the package, as in create_unity_package.
+cp "$R2FU_WORK/LICENSE.AL2" "$R2FU_WORK/NOTICE" "$R2FU_WORK/THIRD_PARTY_NOTICES.md" Ros2ForUnity/ || exit 3
 echo "==> package artifact: $ZIP_PATH"
 if command -v zip >/dev/null 2>&1; then
   zip -q -r "$ZIP_PATH" Ros2ForUnity

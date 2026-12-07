@@ -5,6 +5,7 @@
 # Modifications by Jianbin Liu:
 # - Added manifest coverage for release-critical staged DLL hashes.
 # - Keeps package-test fixtures below the workspace-owned .build directory.
+# - Covers the licence, notice and third-party notices added to the zip.
 
 import importlib.util
 import json
@@ -46,6 +47,12 @@ def write_required_asset_files(asset_dir: pathlib.Path):
         (asset_dir / pathlib.PurePosixPath(relative)).write_text(relative, encoding="utf-8")
     (asset_dir / "metadata_ros2cs.xml").write_text("<ros2cs />", encoding="utf-8")
     (asset_dir / "Scripts" / "ROS2ForUnity.cs").write_text("script", encoding="utf-8")
+
+
+def write_legal_files(ros2_for_unity_root: pathlib.Path):
+    ros2_for_unity_root.mkdir(parents=True, exist_ok=True)
+    for name in ["LICENSE.AL2", "NOTICE", "THIRD_PARTY_NOTICES.md"]:
+        (ros2_for_unity_root / name).write_text("root " + name, encoding="utf-8")
 
 
 def write_release_metadata(
@@ -107,6 +114,9 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
             root = pathlib.Path(temp_dir)
             asset_dir = root / "Ros2ForUnity"
             write_required_asset_files(asset_dir)
+            (asset_dir / "NOTICE").write_text("stale asset notice", encoding="utf-8")
+            r2fu_root = root / "r2fu"
+            write_legal_files(r2fu_root)
             validation_summary = root / "validation-summary.json"
             toolchain = {"vsVersion": "2022", "cl": "cl.exe", "clFileVersion": "14.44.35207.1"}
             validation_summary.write_text(json.dumps({"toolchain": toolchain}), encoding="utf-8-sig")
@@ -118,6 +128,7 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
                 check_required=False,
                 validation_summary_path=validation_summary,
                 release_provenance={"releaseTag": "v0.8.0"},
+                ros2_for_unity_root=r2fu_root,
             )
 
             self.assertTrue(result.zip_path.exists())
@@ -128,6 +139,9 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
                 self.assertEqual(
                     sorted(archive.namelist()),
                     sorted([
+                        "Ros2ForUnity/LICENSE.AL2",
+                        "Ros2ForUnity/NOTICE",
+                        "Ros2ForUnity/THIRD_PARTY_NOTICES.md",
                         "Ros2ForUnity/Plugins/Windows/x86_64/fmt.dll",
                         "Ros2ForUnity/Plugins/Windows/x86_64/libcrypto-3-x64.dll",
                         "Ros2ForUnity/Plugins/Windows/x86_64/libssl-3-x64.dll",
@@ -143,6 +157,7 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
                         "Ros2ForUnity/metadata_ros2cs.xml",
                     ]),
                 )
+                self.assertEqual(archive.read("Ros2ForUnity/NOTICE"), b"root NOTICE")
 
             sha_text = result.sha256_path.read_text(encoding="utf-8").strip()
             self.assertIn(result.zip_path.name, sha_text)
@@ -150,8 +165,8 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
 
             manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["artifactName"], result.zip_path.name)
-            self.assertEqual(manifest["assetFileCount"], 13)
-            self.assertEqual(manifest["zipEntryCount"], 13)
+            self.assertEqual(manifest["assetFileCount"], 14)
+            self.assertEqual(manifest["zipEntryCount"], 16)
             self.assertEqual(manifest["managedPluginFileCount"], 2)
             self.assertEqual(manifest["nativePluginFileCount"], 9)
             self.assertEqual(manifest["resourceIndexFileCount"], 0)
@@ -189,6 +204,26 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
                     backup_existing=False,
                 )
 
+    def test_package_asset_requires_the_licence_files(self):
+        module = load_module()
+
+        with workspace_tempdir() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            asset_dir = root / "Ros2ForUnity"
+            write_required_asset_files(asset_dir)
+            r2fu_root = root / "r2fu"
+            write_legal_files(r2fu_root)
+            (r2fu_root / "THIRD_PARTY_NOTICES.md").unlink()
+
+            with self.assertRaisesRegex(FileNotFoundError, "THIRD_PARTY_NOTICES.md"):
+                module.package_asset(
+                    asset_dir=asset_dir,
+                    output_dir=root / "out",
+                    backup_existing=False,
+                    ros2_for_unity_root=r2fu_root,
+                )
+            self.assertFalse((root / "out" / f"{module.DEFAULT_ARTIFACT_BASENAME}.zip").exists())
+
     def test_package_asset_records_explicit_source_roots(self):
         module = load_module()
 
@@ -198,7 +233,7 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
             write_required_asset_files(asset_dir)
             r2fu_root = root / "r2fu-worktree"
             ros2cs_root = root / "ros2cs-worktree"
-            r2fu_root.mkdir()
+            write_legal_files(r2fu_root)
             ros2cs_root.mkdir()
 
             def fake_git_info(path: pathlib.Path):
