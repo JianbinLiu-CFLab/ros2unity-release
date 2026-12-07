@@ -99,7 +99,9 @@ class PathFilterTest(unittest.TestCase):
         inherited = r"C:\Program Files\Git\cmd;C:\Program Files\Git\mingw64\bin;C:\Windows\System32"
         for name in LAUNCHERS:
             with self.subTest(name):
-                merged = load_launcher(name).merge_clean_path([pinned], inherited).split(";")
+                module = load_launcher(name)
+                with mock.patch.object(module.os, "pathsep", ";"):
+                    merged = module.merge_clean_path([pinned], inherited).split(";")
                 self.assertEqual(merged, [pinned, r"C:\Program Files\Git\cmd", r"C:\Windows\System32"])
 
 
