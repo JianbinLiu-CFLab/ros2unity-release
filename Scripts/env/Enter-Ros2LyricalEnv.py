@@ -170,10 +170,17 @@ def call_batch_and_capture_env(
             pass
 
 
-def resolve_vs_dev_cmd(explicit_path: str) -> Path:
+VS_VERSIONS = {
+    "2022": ("[17.0,18.0)", ("2022",)),
+    "2026": ("[18.0,19.0)", ("18",)),
+}
+
+
+def resolve_vs_dev_cmd(explicit_path: str, vs_version: str) -> Path:
     if explicit_path:
         return require_existing_path(explicit_path, "VsDevCmd.bat")
 
+    version_range, folders = VS_VERSIONS[vs_version]
     candidates: list[Path] = []
     vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
     if vswhere.exists():
@@ -181,6 +188,8 @@ def resolve_vs_dev_cmd(explicit_path: str) -> Path:
             [
                 str(vswhere),
                 "-latest",
+                "-version",
+                version_range,
                 "-products",
                 "*",
                 "-requires",
@@ -198,19 +207,20 @@ def resolve_vs_dev_cmd(explicit_path: str) -> Path:
         if install_path:
             candidates.append(Path(install_path) / "Common7" / "Tools" / "VsDevCmd.bat")
 
-    candidates.extend(
-        [
-            Path(r"C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat"),
-            Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat"),
-            Path(r"C:\Program Files\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat"),
-        ]
-    )
+    for folder in folders:
+        for edition in ("Community", "Professional", "Enterprise", "BuildTools"):
+            candidates.append(
+                Path(r"C:\Program Files\Microsoft Visual Studio") / folder / edition / "Common7" / "Tools" / "VsDevCmd.bat"
+            )
 
     for candidate in candidates:
         if candidate.exists():
             return candidate.resolve()
 
-    raise RuntimeError("VsDevCmd.bat not found. Install Visual Studio C++ tools or pass --vs-dev-cmd.")
+    raise RuntimeError(
+        f"Visual Studio {vs_version} VsDevCmd.bat not found. Install its C++ tools, "
+        "pass --vs-version for another installed version, or pass --vs-dev-cmd."
+    )
 
 
 def pin_ros_environment(
@@ -287,7 +297,7 @@ def build_environment(args: argparse.Namespace) -> tuple[dict[str, str], dict[st
     if args.no_vs_dev:
         vs_dev_cmd = None
     else:
-        vs_dev_cmd = resolve_vs_dev_cmd(args.vs_dev_cmd)
+        vs_dev_cmd = resolve_vs_dev_cmd(args.vs_dev_cmd, args.vs_version)
         env = call_batch_and_capture_env(
             vs_dev_cmd,
             ["-arch=x64", "-host_arch=x64"],
@@ -315,6 +325,7 @@ def build_environment(args: argparse.Namespace) -> tuple[dict[str, str], dict[st
         "COLCON": str(colcon),
         "VCS": str(vcs),
         "TEMP": get_env(env, "TEMP"),
+        "VS_VERSION": "" if not vs_dev_cmd else ("explicit" if args.vs_dev_cmd else args.vs_version),
         "VSDEVCMD": str(vs_dev_cmd) if vs_dev_cmd else "",
         "CL": shutil.which("cl.exe", path=get_env(env, "PATH")) or "",
         "NINJA": ninja,
@@ -332,6 +343,7 @@ def print_summary(info: dict[str, str]) -> None:
         "COLCON",
         "VCS",
         "TEMP",
+        "VS_VERSION",
         "VSDEVCMD",
         "CL",
         "NINJA",
@@ -365,7 +377,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--ros2-root", default=DEFAULT_ROS2_ROOT)
     parser.add_argument("--temp-root", default=DEFAULT_TEMP_ROOT)
-    parser.add_argument("--vs-dev-cmd", default="")
+    parser.add_argument(
+        "--vs-version",
+        choices=sorted(VS_VERSIONS),
+        default="2022",
+        help="Visual Studio toolchain to use; there is no fallback to another version.",
+    )
+    parser.add_argument("--vs-dev-cmd", default="", help="Explicit VsDevCmd.bat; overrides --vs-version.")
     parser.add_argument("--no-vs-dev", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--check", action="store_true", help="Build and validate the environment, then exit.")

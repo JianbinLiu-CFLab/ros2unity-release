@@ -5,6 +5,7 @@
 # Modifications by Jianbin Liu:
 # - Added a compile-surface gate for the R2FU optional custom-typesupport bootstrap facade.
 # - Preserved release-wrapper logical drive aliases when handing source paths to dotnet.
+# - Stubbed ROS2ForUnity.GetPluginPath and Debug.LogWarning for the runtime plugin directory registration.
 
 """Compile the R2FU native-plugin bootstrap against an optional add-on catalog probe."""
 
@@ -35,6 +36,11 @@ UNITY_STUBS = """namespace UnityEngine
     {
         public static RuntimePlatform platform { get { return RuntimePlatform.WindowsEditor; } }
     }
+
+    public static class Debug
+    {
+        public static void LogWarning(string message) { }
+    }
 }
 
 namespace ROS2
@@ -42,6 +48,11 @@ namespace ROS2
     public static class GlobalVariables
     {
         public static void RegisterNativeLibraryDirectory(string directory) { }
+    }
+
+    internal static class ROS2ForUnity
+    {
+        internal static string GetPluginPath() { return ""; }
     }
 }
 """

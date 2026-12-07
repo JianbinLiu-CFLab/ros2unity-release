@@ -420,6 +420,12 @@ def write_manifest(
             "Unity Editor Play/Stop runtime smoke is not run by this packaging script.",
         ],
     }
+    # The validation run that built the asset records the Visual Studio toolchain it used.
+    manifest["toolchain"] = (
+        json.loads(validation_summary_path.read_text(encoding="utf-8-sig")).get("toolchain")
+        if validation_summary_path is not None and validation_summary_path.exists()
+        else None
+    )
     if backup_dir is not None:
         manifest["previousArtifactBackup"] = str(backup_dir)
     if release_provenance is not None:
