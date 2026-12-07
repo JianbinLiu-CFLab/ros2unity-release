@@ -2,8 +2,9 @@
 #
 # Modifications by Jianbin Liu:
 # - Added coverage for the explicit Visual Studio version selection of the ROS 2 environment launchers.
+# - Added coverage for dropping Git mingw64 from the inherited PATH.
 
-"""Visual Studio selection behavior of Enter-Ros2{Humble,Jazzy,Lyrical}Env.py without real installations."""
+"""Visual Studio selection and PATH filtering of Enter-Ros2{Humble,Jazzy,Lyrical}Env.py without real installations."""
 
 import importlib.util
 import pathlib
@@ -90,6 +91,18 @@ class VisualStudioSelectionTest(unittest.TestCase):
         for name in LAUNCHERS:
             with self.subTest(name):
                 self.assertEqual(sorted(load_launcher(name).VS_VERSIONS), ["2022", "2026"])
+
+
+class PathFilterTest(unittest.TestCase):
+    def test_git_mingw64_is_dropped_from_the_inherited_path(self):
+        pinned = r"C:\ros2\.pixi\envs\default\Library\bin"
+        inherited = r"C:\Program Files\Git\cmd;C:\Program Files\Git\mingw64\bin;C:\Windows\System32"
+        for name in LAUNCHERS:
+            with self.subTest(name):
+                module = load_launcher(name)
+                with mock.patch.object(module.os, "pathsep", ";"):
+                    merged = module.merge_clean_path([pinned], inherited).split(";")
+                self.assertEqual(merged, [pinned, r"C:\Program Files\Git\cmd", r"C:\Windows\System32"])
 
 
 if __name__ == "__main__":
