@@ -9,6 +9,7 @@ Modifications by Jianbin Liu:
 - Treats ParallelWorkers as the bounded native-job limit for one isolated R2FU child.
 - Added owned subst-drive mappings so MSVC receives short logical paths while artifacts remain at long physical paths.
 - Recorded the Visual Studio toolchain of runs that build, and failed fast on CMake caches built by another compiler.
+- Used the published v1.0.0-rc.1 ZIPs as the default native plugin inventory baseline.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -154,7 +155,7 @@ $overlayValidationScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\re
 $nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\verify_r2fu_native_plugin_bootstrap.py"
 $nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\validate_r2fu_native_plugin_inventory.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
-$defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("artifacts\ros2-for-unity\pr33-0dececb\{0}\Ros2ForUnity_{0}_standalone_windows_x86_64.zip" -f $RosDistro)
+$defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("artifacts\ros2-for-unity\v1.0.0-rc.1\{0}\Ros2ForUnity_{0}_standalone_windows_x86_64.zip" -f $RosDistro)
 $effectiveNativePluginExpectedZip = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
     $defaultNativePluginExpectedZip
 } else {
@@ -530,9 +531,9 @@ function Invoke-AssetSanity {
 
     $expectedZip = $effectiveNativePluginExpectedZip
     $defaultExpectedSha256 = @{
-        humble = "65e3dbe1f447330a0e0dc535574e46f4a53bbca523b01a565e0ae12262faf3fc"
-        jazzy = "c3fafe2d94420f1b471abe3557aba08c0a88c037eb6ba5af0f72182083d76cc0"
-        lyrical = "f5d75fd14e40f12f3c1983310682e67552615808c5a43d06b062d54035b212c7"
+        humble = "34faa18434627cb304f4402fc31facc553fdc287372cc8f96931567768c429b2"
+        jazzy = "e790298444770e66eb20a1046d1597e9cb48a1c647bde8f36154c0915fa31a10"
+        lyrical = "e676e08bab914b4d8640609826282b4a10c245afbdeb70b026879d166fe28893"
     }[$RosDistro]
     $expectedSha256 = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedSha256)) {
         $defaultExpectedSha256
@@ -556,7 +557,7 @@ function Invoke-AssetSanity {
     } elseif ($RequireNativePluginInventory -or -not [string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
         throw "Required native plugin baseline ZIP missing: $expectedZip"
     } else {
-        Write-Warning "Skipping native plugin inventory because the default S0 baseline ZIP is not present: $expectedZip"
+        Write-Warning "Skipping native plugin inventory because the default v1.0.0-rc.1 baseline ZIP is not present: $expectedZip"
         $lines.Add("nativePluginInventory: skipped; baseline not present") | Out-Null
     }
 
