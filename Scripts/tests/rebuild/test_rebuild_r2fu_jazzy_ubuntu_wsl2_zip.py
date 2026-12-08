@@ -19,7 +19,7 @@ import unittest
 import zipfile
 
 
-SCRIPT_PATH = pathlib.Path(__file__).with_name("rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py")
+SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "rebuild" / "rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py"
 WORKSPACE_BUILD_ROOT = SCRIPT_PATH.resolve().parents[2] / ".build"
 LEGAL_FILES = ("LICENSE.AL2", "NOTICE", "THIRD_PARTY_NOTICES.md")
 

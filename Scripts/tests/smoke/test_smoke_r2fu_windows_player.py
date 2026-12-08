@@ -9,7 +9,7 @@ import zipfile
 from unittest import mock
 
 
-SCRIPT_PATH = pathlib.Path(__file__).with_name("smoke_r2fu_windows_player.py")
+SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "smoke" / "smoke_r2fu_windows_player.py"
 SPEC = importlib.util.spec_from_file_location("smoke_r2fu_windows_player", SCRIPT_PATH)
 if SPEC is None or SPEC.loader is None:
     raise RuntimeError(f"Cannot load {SCRIPT_PATH}")

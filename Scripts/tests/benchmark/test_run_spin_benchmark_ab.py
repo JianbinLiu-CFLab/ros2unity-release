@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).with_name("run_spin_benchmark_ab.py")
+SCRIPT = Path(__file__).resolve().parents[2] / "benchmark" / "run_spin_benchmark_ab.py"
 
 
 def load_module():

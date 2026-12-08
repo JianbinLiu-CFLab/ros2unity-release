@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 
-SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[1] / "rebuild" / "rebuild_r2fu_windows_zip.py"
+SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "rebuild" / "rebuild_r2fu_windows_zip.py"
 WORKSPACE_BUILD_ROOT = SCRIPT_PATH.resolve().parents[2] / ".build"
 
 

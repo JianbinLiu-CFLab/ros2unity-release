@@ -20,7 +20,7 @@ import tempfile
 import unittest
 
 
-SCRIPT_PATH = Path(__file__).with_name("validate_ros2cs_overlay.py")
+SCRIPT_PATH = Path(__file__).resolve().parents[2] / "validate" / "validate_ros2cs_overlay.py"
 WORKSPACE_BUILD_ROOT = SCRIPT_PATH.resolve().parents[2] / ".build"
 
 

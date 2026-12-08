@@ -19,7 +19,7 @@ import unittest
 from unittest import mock
 
 
-SCRIPT_PATH = Path(__file__).with_name("verify_r2fu_native_plugin_bootstrap.py")
+SCRIPT_PATH = Path(__file__).resolve().parents[2] / "validate" / "verify_r2fu_native_plugin_bootstrap.py"
 WORKSPACE_BUILD_ROOT = SCRIPT_PATH.resolve().parents[2] / ".build"
 
 
