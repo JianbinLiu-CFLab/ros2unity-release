@@ -1,10 +1,10 @@
 {
-  "releaseTag": "v1.0.0-rc.1",
+  "releaseTag": "v1.0.0-rc.2",
   "repository": "JianbinLiu-CFLab/ros2-for-unity",
-  "localDir": "artifacts/ros2-for-unity/v1.0.0-rc.1",
+  "localDir": "artifacts/ros2-for-unity/v1.0.0-rc.2",
   "sha256": {
-    "humble": "34faa18434627cb304f4402fc31facc553fdc287372cc8f96931567768c429b2",
-    "jazzy": "e790298444770e66eb20a1046d1597e9cb48a1c647bde8f36154c0915fa31a10",
-    "lyrical": "e676e08bab914b4d8640609826282b4a10c245afbdeb70b026879d166fe28893"
+    "humble": "c43282e591d503ad0526f14c4cade00d4e2123c488b640d614e74a54057a3c7b",
+    "jazzy": "d2ad8070ee062a5ad6b81b330d27f9b4090582c6ac4480e659e142397747f503",
+    "lyrical": "c0018992a92b2c1582762cd4a90a2b065c201c6701021823493607fe737de4a0"
   }
 }
