@@ -17,10 +17,16 @@ ignored by this repository.
     env\            ROS 2 environment launchers
     package\        zip packaging implementation and tests
     smoke\          Unity Player and WSL2 smoke helpers
-  third-party\      optional local research/vendor checkouts
+    release\        GitHub release publishing and version bump helpers
+    benchmark\      ros2cs spin benchmark A/B helper
+    firewall\       Unity firewall rule helper
+  docs\releases\    dated release evidence records
+  third-party\      local checkouts, listed with versions in third-party\README.md
     ros2cs\         independent git checkout (ignored)
     ros2-for-unity\ independent git checkout (ignored)
-  artifacts\        generated zip outputs (ignored)
+    zenoh-c\        licence and crate inventory reference (ignored)
+    rclnet\         research reference (ignored)
+  artifacts\        generated ZIPs and evidence, see artifacts\README.md (ignored)
   .build\           build/test scratch data (ignored)
   ros2-windows\     local ROS 2 root links (ignored)
 ```

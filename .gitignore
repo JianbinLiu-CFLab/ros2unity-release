@@ -11,7 +11,8 @@
 
 # Generated artifacts and build scratch data.
 /.build/
-/artifacts/
+/artifacts/*
+!/artifacts/README.md
 /.tmp/
 /R2FUUnityLoadSmoke/
 /RclNetUnity2FoxgloveSmoke/
