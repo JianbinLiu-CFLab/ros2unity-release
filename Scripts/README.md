@@ -15,7 +15,8 @@ Scripts\
   smoke\     Unity Player and WSL2 smoke validation helpers
   env\       ROS 2 Humble/Jazzy/Lyrical environment launchers
   firewall\  Unity firewall rule helper
-  release\   version bump helper
+  release\   GitHub release publishing and version bump helper
+  benchmark\ ros2cs spin benchmark A/B helper
 ```
 
 ## Rebuild Entry Points

@@ -2,7 +2,11 @@
 
 **Date:** 2026-07-20
 
-**Status:** Windows standalone artifact validation complete
+**Status:** Windows standalone artifact validation complete. Historical record: the loader described
+here was replaced by the exact long-path loader and endpoint-time typesupport preparation of ros2cs
+PR [#48](https://github.com/JianbinLiu-CFLab/ros2cs/pull/48) and ros2-for-unity PR
+[#48](https://github.com/JianbinLiu-CFLab/ros2-for-unity/pull/48) (December 2026). See the ros2cs
+`README-WINDOWS.md` section "Native library loading" for the current behaviour.
 
 **Scope:** Humble, Jazzy, and Lyrical `windows_x86_64` Ros2ForUnity standalone packages rebuilt after the ros2cs Windows long-path native-loader repair.
 
