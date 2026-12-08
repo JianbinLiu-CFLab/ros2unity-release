@@ -9,7 +9,7 @@ import unittest
 import zipfile
 
 
-SCRIPT_PATH = pathlib.Path(__file__).with_name("validate_r2fu_native_plugin_inventory.py")
+SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "validate" / "validate_r2fu_native_plugin_inventory.py"
 SPEC = importlib.util.spec_from_file_location("validate_r2fu_native_plugin_inventory", SCRIPT_PATH)
 if SPEC is None or SPEC.loader is None:
     raise RuntimeError(f"Cannot load {SCRIPT_PATH}")

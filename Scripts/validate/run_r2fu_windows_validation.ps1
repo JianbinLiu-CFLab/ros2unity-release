@@ -46,17 +46,17 @@ Default ladder:
 5. Check required managed and native plugin files in the staged Unity asset.
 
 .EXAMPLE
-.\Scripts\rebuild\run_r2fu_windows_validation.ps1
+.\Scripts\validate\run_r2fu_windows_validation.ps1
 
 .EXAMPLE
-.\Scripts\rebuild\run_r2fu_windows_validation.ps1 -Clean -ParallelWorkers 8
+.\Scripts\validate\run_r2fu_windows_validation.ps1 -Clean -ParallelWorkers 8
 
 .PARAMETER ParallelWorkers
 Maximum native Ninja jobs for this R2FU child. R2FU serializes colcon package
 scheduling so this value remains a real per-child limit.
 
 .EXAMPLE
-.\Scripts\rebuild\run_r2fu_windows_validation.ps1 -DryRun
+.\Scripts\validate\run_r2fu_windows_validation.ps1 -DryRun
 #>
 
 [CmdletBinding()]
@@ -152,9 +152,9 @@ $ros2csInstall = if ($hasExplicitRunRoot) {
     Join-Path -Path $ros2csRoot -ChildPath "install-$RosDistro"
 }
 $ros2Root = Join-Path -Path $workspaceRoot -ChildPath "ros2-windows\ros2_$RosDistro"
-$overlayValidationScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\validate_ros2cs_overlay.py"
-$nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\verify_r2fu_native_plugin_bootstrap.py"
-$nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\rebuild\validate_r2fu_native_plugin_inventory.py"
+$overlayValidationScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_ros2cs_overlay.py"
+$nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\verify_r2fu_native_plugin_bootstrap.py"
+$nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_native_plugin_inventory.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
 $nativePluginBaseline = Get-Content -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath "native_inventory_baseline.json") -Raw | ConvertFrom-Json
 $defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("{0}\{1}\Ros2ForUnity_{1}_standalone_windows_x86_64.zip" -f $nativePluginBaseline.localDir, $RosDistro)
@@ -554,7 +554,7 @@ function Invoke-AssetSanity {
     } elseif ($RequireNativePluginInventory -or -not [string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
         throw "Required native plugin baseline ZIP missing: $expectedZip"
     } else {
-        Write-Warning ("Native plugin baseline ZIP not present: {0}. Checking forbidden DLLs only; restore the baseline with Scripts\rebuild\fetch_r2fu_inventory_baseline.py --ros-distro {1}" -f $expectedZip, $RosDistro)
+        Write-Warning ("Native plugin baseline ZIP not present: {0}. Checking forbidden DLLs only; restore the baseline with Scripts\validate\fetch_r2fu_inventory_baseline.py --ros-distro {1}" -f $expectedZip, $RosDistro)
         Invoke-RosCommand `
             -Name "native plugin forbidden DLLs" `
             -WorkingDirectory $workspaceRoot `

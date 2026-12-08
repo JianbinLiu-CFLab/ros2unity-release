@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 
-ENV_DIR = pathlib.Path(__file__).resolve().parent
+ENV_DIR = pathlib.Path(__file__).resolve().parents[2] / "env"
 LAUNCHERS = ("Enter-Ros2HumbleEnv.py", "Enter-Ros2JazzyEnv.py", "Enter-Ros2LyricalEnv.py")
 VSWHERE = pathlib.Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
 

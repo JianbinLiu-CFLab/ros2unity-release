@@ -43,7 +43,7 @@ def validation_command(
     require_native_plugin_inventory: bool = False,
 ) -> list[str]:
     """Build the validation command, optionally targeting one isolated release workspace."""
-    script = workspace_root / "Scripts" / "rebuild" / "run_r2fu_windows_validation.ps1"
+    script = workspace_root / "Scripts" / "validate" / "run_r2fu_windows_validation.ps1"
     command = [
         "powershell",
         "-NoProfile",

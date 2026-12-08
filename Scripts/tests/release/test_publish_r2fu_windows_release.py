@@ -25,7 +25,7 @@ from unittest import mock
 import zipfile
 
 
-SCRIPT_PATH = pathlib.Path(__file__).with_name("publish_r2fu_windows_release.py")
+SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "release" / "publish_r2fu_windows_release.py"
 
 
 def load_module():

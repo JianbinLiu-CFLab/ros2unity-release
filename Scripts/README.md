@@ -10,13 +10,21 @@ python .\Scripts\rebuild\rebuild_r2fu_jazzy_windows_zip.py --parallel-workers 8
 
 ```text
 Scripts\
-  rebuild\   user-facing rebuild commands plus the Windows validation ladder
-  package\   zip packaging implementation and unit tests
+  rebuild\   user-facing rebuild commands (Windows ZIPs, release matrix, WSL2 ZIP)
+  validate\  Windows validation ladder, asset validators, native inventory baseline
+  package\   zip packaging implementation
   smoke\     Unity Player and WSL2 smoke validation helpers
   env\       ROS 2 Humble/Jazzy/Lyrical environment launchers
   firewall\  Unity firewall rule helper
   release\   GitHub release publishing and version bump helper
   benchmark\ ros2cs spin benchmark A/B helper
+  tests\     unit tests, one subfolder per script folder
+```
+
+Run all script unit tests:
+
+```powershell
+python -m unittest discover -s .\Scripts\tests -t .\Scripts
 ```
 
 ## Rebuild Entry Points
@@ -129,7 +137,7 @@ part of a release.
 The rebuild orchestrator calls:
 
 ```text
-Scripts\rebuild\run_r2fu_windows_validation.ps1
+Scripts\validate\run_r2fu_windows_validation.ps1
 ```
 
 That PowerShell script does not create a zip. It only runs the Windows validation
@@ -143,11 +151,11 @@ ladder:
 - writes a validation summary JSON under `.build\reports`
 
 The native plugin inventory compares the staged DLLs with the release ZIP named in
-`Scripts\rebuild\native_inventory_baseline.json` (tag, local path and SHA-256 per
+`Scripts\validate\native_inventory_baseline.json` (tag, local path and SHA-256 per
 distro). Restore a missing baseline with:
 
 ```powershell
-python .\Scripts\rebuild\fetch_r2fu_inventory_baseline.py --ros-distro all
+python .\Scripts\validate\fetch_r2fu_inventory_baseline.py --ros-distro all
 ```
 
 The script accepts a ZIP only when its SHA-256 equals the pin and never replaces a

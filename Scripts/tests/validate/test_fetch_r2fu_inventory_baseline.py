@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 
-SCRIPT_PATH = pathlib.Path(__file__).with_name("fetch_r2fu_inventory_baseline.py")
+SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "validate" / "fetch_r2fu_inventory_baseline.py"
 SPEC = importlib.util.spec_from_file_location("fetch_r2fu_inventory_baseline", SCRIPT_PATH)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

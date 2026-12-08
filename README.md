@@ -13,13 +13,15 @@ ignored by this repository.
 ```text
 <workspace>
   Scripts\          release/build/validation orchestration
-    rebuild\        one-command rebuild entrypoints and validation ladder
+    rebuild\        one-command rebuild entrypoints
+    validate\       Windows validation ladder and asset validators
     env\            ROS 2 environment launchers
-    package\        zip packaging implementation and tests
+    package\        zip packaging implementation
     smoke\          Unity Player and WSL2 smoke helpers
     release\        GitHub release publishing and version bump helpers
     benchmark\      ros2cs spin benchmark A/B helper
     firewall\       Unity firewall rule helper
+    tests\          unit tests for the script folders
   docs\releases\    dated release evidence records
   third-party\      local checkouts, listed with versions in third-party\README.md
     ros2cs\         independent git checkout (ignored)

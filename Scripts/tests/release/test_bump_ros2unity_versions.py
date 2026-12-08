@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT_PATH = Path(__file__).with_name("bump_ros2unity_versions.py")
+SCRIPT_PATH = Path(__file__).resolve().parents[2] / "release" / "bump_ros2unity_versions.py"
 MODULE_SPEC = importlib.util.spec_from_file_location("bump_ros2unity_versions", SCRIPT_PATH)
 if MODULE_SPEC is None or MODULE_SPEC.loader is None:
     raise RuntimeError(f"Cannot load {SCRIPT_PATH}")

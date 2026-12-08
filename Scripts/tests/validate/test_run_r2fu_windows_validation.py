@@ -13,8 +13,8 @@ import tempfile
 import unittest
 
 
-WORKSPACE_ROOT = pathlib.Path(__file__).resolve().parents[2]
-VALIDATION_SCRIPT = WORKSPACE_ROOT / "Scripts" / "rebuild" / "run_r2fu_windows_validation.ps1"
+WORKSPACE_ROOT = pathlib.Path(__file__).resolve().parents[3]
+VALIDATION_SCRIPT = WORKSPACE_ROOT / "Scripts" / "validate" / "run_r2fu_windows_validation.ps1"
 
 
 @unittest.skipUnless(__import__("os").name == "nt", "Windows PowerShell validation script")
