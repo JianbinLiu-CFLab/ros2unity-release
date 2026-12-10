@@ -17,12 +17,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from r2fu_zip import checked_zip, extract_members, file_blocks, read_metadata
 
 
 MARKER_EDITOR_LOAD = "R2FU_UNITY_EDITOR_LOAD_PASS"
@@ -241,19 +245,11 @@ def require_dir(path: Path, label: str) -> Path:
     return full
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def artifact_r2fu_commit(artifact_zip: Path) -> str:
     metadata_name = "Ros2ForUnity/metadata_ros2_for_unity.xml"
     try:
-        with zipfile.ZipFile(artifact_zip) as archive:
-            metadata = ET.fromstring(archive.read(metadata_name))
+        with checked_zip(artifact_zip) as (archive, members):
+            metadata = read_metadata(archive, members[metadata_name])
     except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError) as error:
         raise RuntimeError(f"Cannot read R2FU provenance from {artifact_zip}: {error}") from error
     commit = metadata.findtext("version/sha", default="").strip()
@@ -357,8 +353,8 @@ def path_evidence(env: dict[str, str], ros_distro: str) -> dict[str, list[str]]:
 
 def unzip_artifact(artifact_zip: Path, project_root: Path, target: str) -> Path:
     assets_root = project_root / "Assets"
-    with zipfile.ZipFile(artifact_zip) as archive:
-        archive.extractall(assets_root)
+    with checked_zip(artifact_zip) as (archive, members):
+        extract_members(archive, members, assets_root)
     package_root = assets_root / "Ros2ForUnity"
     require_dir(package_root, "Extracted Ros2ForUnity package")
     require_file(package_root / "Plugins" / "ros2cs_core.dll", "ros2cs_core.dll")
@@ -924,6 +920,17 @@ def collect_markers(paths: Iterable[Path]) -> dict[str, bool]:
 def main() -> int:
     args = parse_args()
     artifact_zip = require_file(args.artifact_zip, "Artifact ZIP")
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".r2fu-smoke-") as directory:
+        snapshot = Path(directory) / artifact_zip.name
+        digest = hashlib.sha256()
+        with snapshot.open("xb") as output:
+            for block in file_blocks(artifact_zip):
+                digest.update(block)
+                output.write(block)
+        return run_smoke(args, snapshot, artifact_zip, digest.hexdigest())
+
+
+def run_smoke(args: argparse.Namespace, artifact_zip: Path, input_zip: Path, zip_sha256: str) -> int:
     unity_editor = (
         require_file(args.unity_editor, "Unity Editor")
         if args.unity_editor
@@ -952,8 +959,8 @@ def main() -> int:
     summary: dict = {
         "runId": run_id,
         "rosDistro": args.ros_distro,
-        "artifactZip": str(artifact_zip),
-        "zipSha256": sha256_file(artifact_zip),
+        "artifactZip": str(input_zip),
+        "zipSha256": zip_sha256,
         "r2fuCommit": artifact_r2fu_commit(artifact_zip),
         "unityEditor": str(unity_editor),
         "unityVersion": unity_version(unity_editor),

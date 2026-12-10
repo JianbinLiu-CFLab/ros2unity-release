@@ -14,7 +14,11 @@ import hashlib
 import json
 import os
 import pathlib
+import sys
 import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from r2fu_zip import checked_zip, file_blocks
 
 
 NATIVE_ROOT = "Plugins/Windows/x86_64/"
@@ -37,9 +41,11 @@ def normalize_relative(path: str) -> str:
 
 def sha256_file(path: pathlib.Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
+    try:
+        for block in file_blocks(path):
             digest.update(block)
+    except RuntimeError as error:
+        raise InventoryError(str(error)) from error
     return digest.hexdigest()
 
 
@@ -59,12 +65,11 @@ def inventory_from_zip(zip_path: pathlib.Path) -> dict[str, str]:
     prefix = "Ros2ForUnity/" + NATIVE_ROOT
     inventory = {}
     try:
-        with zipfile.ZipFile(zip_path) as archive:
-            for entry in archive.namelist():
-                normalized = normalize_relative(entry)
-                if not normalized.startswith(prefix) or not normalized.lower().endswith(".dll"):
+        with checked_zip(zip_path) as (_, members):
+            for name, entry in members.items():
+                if entry.is_dir() or not name.startswith(prefix) or not name.lower().endswith(".dll"):
                     continue
-                relative = normalized[len("Ros2ForUnity/") :]
+                relative = name[len("Ros2ForUnity/") :]
                 inventory[relative.lower()] = relative
     except (OSError, zipfile.BadZipFile) as error:
         raise InventoryError(f"Cannot read expected ZIP '{zip_path}': {error}") from error

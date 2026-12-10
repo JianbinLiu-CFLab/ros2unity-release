@@ -21,8 +21,12 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from r2fu_zip import MAX_ARCHIVE_BYTES, checked_zip, file_blocks, member_blocks, read_metadata
 
 
 DEFAULT_REPOSITORY = "JianbinLiu-CFLab/ros2-for-unity"
@@ -31,6 +35,10 @@ REQUIRED_ROS_DISTROS = ("humble", "jazzy", "lyrical")
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[A-Za-z0-9_.-]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+REPOSITORY_RE = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
+ATTESTATION_NAMESPACE = "ros2unity-release"
+ATTESTATION_SIGNER = "r2fu-release-builder"
+MAX_SIDECAR_BYTES = 256 * 1024
 ARCHIVE_ROOT = "Ros2ForUnity"
 R2FU_METADATA_PATH = "metadata_ros2_for_unity.xml"
 ROS2CS_METADATA_PATHS = (
@@ -61,6 +69,12 @@ class ReleaseArtifact:
     ros2_for_unity_sha: str
 
 
+def artifact_paths(artifact_root: pathlib.Path, ros_distro: str) -> tuple[pathlib.Path, ...]:
+    directory = artifact_root / ros_distro / DEFAULT_PLATFORM
+    basename = artifact_basename(ros_distro)
+    return tuple(directory / f"{basename}.{extension}" for extension in ("zip", "sha256.txt", "manifest.json"))
+
+
 def workspace_root() -> pathlib.Path:
     """Return the root of the release workspace containing this script."""
     return pathlib.Path(__file__).resolve().parents[2]
@@ -79,9 +93,9 @@ def artifact_basename(ros_distro: str) -> str:
 def sha256_file(path: pathlib.Path) -> str:
     """Calculate the lowercase SHA-256 digest of a packaged ZIP."""
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
+    limit = MAX_ARCHIVE_BYTES if path.suffix == ".zip" else MAX_SIDECAR_BYTES
+    for chunk in file_blocks(path, limit):
+        digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -101,10 +115,18 @@ def require_mapping(mapping: dict[str, object], key: str, label: str) -> dict[st
     return value
 
 
+def read_small_file(path: pathlib.Path) -> bytes:
+    with path.open("rb") as stream:
+        data = stream.read(MAX_SIDECAR_BYTES + 1)
+    if len(data) > MAX_SIDECAR_BYTES:
+        raise RuntimeError(f"File exceeds the release size limit: {path}")
+    return data
+
+
 def read_sha256_sidecar(path: pathlib.Path) -> str:
     """Read the digest from a standard '<hash>  <filename>' sidecar file."""
     try:
-        first_field = path.read_text(encoding="utf-8").split(maxsplit=1)[0].lower()
+        first_field = read_small_file(path).decode("utf-8").split(maxsplit=1)[0].lower()
     except (OSError, IndexError) as error:
         raise RuntimeError(f"Cannot read SHA256 sidecar '{path}': {error}") from error
     if not SHA256_RE.fullmatch(first_field):
@@ -115,7 +137,7 @@ def read_sha256_sidecar(path: pathlib.Path) -> str:
 def read_manifest(path: pathlib.Path) -> dict[str, object]:
     """Load an artifact manifest with a clear release-facing error message."""
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest = json.loads(read_small_file(path))
     except (OSError, json.JSONDecodeError) as error:
         raise RuntimeError(f"Cannot read manifest '{path}': {error}") from error
     if not isinstance(manifest, dict):
@@ -135,11 +157,13 @@ def require_runtime_binary_hashes(manifest: dict[str, object], label: str) -> di
     return result
 
 
-def read_archive_metadata(archive: zipfile.ZipFile, relative_path: str) -> dict[str, str]:
+def read_archive_metadata(
+    archive: zipfile.ZipFile, members: dict[str, zipfile.ZipInfo], relative_path: str
+) -> dict[str, str]:
     """Read one metadata identity from the packaged Unity asset, not its staging tree."""
     archive_path = f"{ARCHIVE_ROOT}/{relative_path}"
     try:
-        root = ET.fromstring(archive.read(archive_path))
+        root = read_metadata(archive, members[archive_path])
     except (KeyError, ET.ParseError) as error:
         raise RuntimeError(f"Release ZIP is missing or has invalid metadata '{archive_path}': {error}") from error
     values = {
@@ -157,7 +181,8 @@ def read_archive_metadata(archive: zipfile.ZipFile, relative_path: str) -> dict[
 
 
 def validate_archive_metadata(
-    zip_path: pathlib.Path,
+    archive: zipfile.ZipFile,
+    members: dict[str, zipfile.ZipInfo],
     *,
     ros_distro: str,
     release_tag: str,
@@ -170,81 +195,63 @@ def validate_archive_metadata(
         *[("ros2cs", path, "ros2cs", ros2cs_sha) for path in ROS2CS_METADATA_PATHS],
     ]
     errors = []
-    try:
-        with zipfile.ZipFile(zip_path) as archive:
-            for component, relative_path, expected_root, expected_sha in checks:
-                try:
-                    identity = read_archive_metadata(archive, relative_path)
-                except RuntimeError as error:
-                    errors.append(str(error))
-                    continue
-                archive_path = f"{ARCHIVE_ROOT}/{relative_path}"
-                if identity["root"] != expected_root:
-                    errors.append(f"{archive_path}: expected root '{expected_root}', found '{identity['root']}'.")
-                if identity["rosDistro"] != ros_distro:
-                    errors.append(
-                        f"{archive_path}: expected ROS distro '{ros_distro}', found '{identity['rosDistro']}'."
-                    )
-                if identity["sha"] != expected_sha:
-                    errors.append(
-                        f"{archive_path}: expected {component} SHA '{expected_sha}', found '{identity['sha']}'."
-                    )
-                if identity["releaseTag"] != release_tag:
-                    errors.append(
-                        f"{archive_path}: expected release tag '{release_tag}', found '{identity['releaseTag']}'."
-                    )
-    except (OSError, zipfile.BadZipFile) as error:
-        raise RuntimeError(f"Cannot read release ZIP '{zip_path}': {error}") from error
+    for component, relative_path, expected_root, expected_sha in checks:
+        try:
+            identity = read_archive_metadata(archive, members, relative_path)
+        except RuntimeError as error:
+            errors.append(str(error))
+            continue
+        archive_path = f"{ARCHIVE_ROOT}/{relative_path}"
+        if identity["root"] != expected_root:
+            errors.append(f"{archive_path}: expected root '{expected_root}', found '{identity['root']}'.")
+        if identity["rosDistro"] != ros_distro:
+            errors.append(f"{archive_path}: expected ROS distro '{ros_distro}', found '{identity['rosDistro']}'.")
+        if identity["sha"] != expected_sha:
+            errors.append(f"{archive_path}: expected {component} SHA '{expected_sha}', found '{identity['sha']}'.")
+        if identity["releaseTag"] != release_tag:
+            errors.append(f"{archive_path}: expected release tag '{release_tag}', found '{identity['releaseTag']}'.")
 
     if errors:
         detail = "\n".join(f"  - {error}" for error in errors)
-        raise RuntimeError(f"Release ZIP metadata validation failed for '{zip_path}':\n{detail}")
+        raise RuntimeError(f"Release ZIP metadata validation failed:\n{detail}")
 
 
-def validate_archive_binary_hashes(zip_path: pathlib.Path, expected_hashes: dict[str, str]) -> None:
+def validate_archive_binary_hashes(
+    archive: zipfile.ZipFile, members: dict[str, zipfile.ZipInfo], expected_hashes: dict[str, str]
+) -> None:
     """Require each release-critical ZIP entry to match the staged DLL hash in its manifest."""
     errors = []
-    try:
-        with zipfile.ZipFile(zip_path) as archive:
-            for relative_path, expected_digest in expected_hashes.items():
-                archive_path = f"{ARCHIVE_ROOT}/{relative_path}"
-                try:
-                    actual_digest = hashlib.sha256(archive.read(archive_path)).hexdigest()
-                except KeyError:
-                    errors.append(f"Release ZIP is missing runtime binary '{archive_path}'.")
-                    continue
-                if actual_digest != expected_digest:
-                    errors.append(
-                        f"{archive_path}: expected SHA256 '{expected_digest}', found '{actual_digest}'."
-                    )
-    except (OSError, zipfile.BadZipFile) as error:
-        raise RuntimeError(f"Cannot read release ZIP '{zip_path}': {error}") from error
+    for relative_path, expected_digest in expected_hashes.items():
+        archive_path = f"{ARCHIVE_ROOT}/{relative_path}"
+        entry = members.get(archive_path)
+        if entry is None:
+            errors.append(f"Release ZIP is missing runtime binary '{archive_path}'.")
+            continue
+        digest = hashlib.sha256()
+        for block in member_blocks(archive, entry):
+            digest.update(block)
+        actual_digest = digest.hexdigest()
+        if actual_digest != expected_digest:
+            errors.append(f"{archive_path}: expected SHA256 '{expected_digest}', found '{actual_digest}'.")
 
     if errors:
         detail = "\n".join(f"  - {error}" for error in errors)
-        raise RuntimeError(f"Release ZIP runtime binary validation failed for '{zip_path}':\n{detail}")
+        raise RuntimeError(f"Release ZIP runtime binary validation failed:\n{detail}")
 
 
-def validate_archive_legal_files(zip_path: pathlib.Path) -> None:
+def validate_archive_legal_files(members: dict[str, zipfile.ZipInfo]) -> None:
     """Require exactly one non-empty entry for each licence and notice file."""
     errors = []
-    try:
-        with zipfile.ZipFile(zip_path) as archive:
-            entries = archive.infolist()
-            for archive_path in REQUIRED_LEGAL_FILES:
-                matches = [entry for entry in entries if entry.filename == archive_path]
-                if not matches:
-                    errors.append(f"Release ZIP is missing '{archive_path}'.")
-                elif len(matches) > 1:
-                    errors.append(f"Release ZIP has {len(matches)} entries named '{archive_path}'.")
-                elif matches[0].file_size == 0:
-                    errors.append(f"Release ZIP entry '{archive_path}' is empty.")
-    except (OSError, zipfile.BadZipFile) as error:
-        raise RuntimeError(f"Cannot read release ZIP '{zip_path}': {error}") from error
+    for archive_path in REQUIRED_LEGAL_FILES:
+        entry = members.get(archive_path)
+        if entry is None:
+            errors.append(f"Release ZIP is missing '{archive_path}'.")
+        elif entry.file_size == 0:
+            errors.append(f"Release ZIP entry '{archive_path}' is empty.")
 
     if errors:
         detail = "\n".join(f"  - {error}" for error in errors)
-        raise RuntimeError(f"Release ZIP licence validation failed for '{zip_path}':\n{detail}")
+        raise RuntimeError(f"Release ZIP licence validation failed:\n{detail}")
 
 
 def validate_release_artifact(
@@ -253,11 +260,7 @@ def validate_release_artifact(
     release_tag: str,
 ) -> ReleaseArtifact:
     """Validate one ZIP, sidecar, manifest, and embedded metadata before upload."""
-    output_dir = artifact_root / ros_distro / DEFAULT_PLATFORM
-    basename = artifact_basename(ros_distro)
-    zip_path = output_dir / f"{basename}.zip"
-    sha256_path = output_dir / f"{basename}.sha256.txt"
-    manifest_path = output_dir / f"{basename}.manifest.json"
+    zip_path, sha256_path, manifest_path = artifact_paths(artifact_root, ros_distro)
     missing = [str(path) for path in (zip_path, sha256_path, manifest_path) if not path.is_file()]
     if missing:
         raise RuntimeError("Release artifact is missing required file(s):\n" + "\n".join(f"  - {path}" for path in missing))
@@ -296,15 +299,19 @@ def validate_release_artifact(
     if require_text(metadata, "rosDistro", str(manifest_path)) != ros_distro:
         raise RuntimeError(f"Manifest '{manifest_path}' metadata provenance has the wrong ROS distro.")
 
-    validate_archive_metadata(
-        zip_path,
-        ros_distro=ros_distro,
-        release_tag=release_tag,
-        ros2cs_sha=ros2cs_sha,
-        ros2_for_unity_sha=ros2_for_unity_sha,
-    )
-    validate_archive_binary_hashes(zip_path, runtime_binary_hashes)
-    validate_archive_legal_files(zip_path)
+    try:
+        with checked_zip(zip_path) as (archive, members):
+            validate_archive_metadata(
+                archive, members,
+                ros_distro=ros_distro,
+                release_tag=release_tag,
+                ros2cs_sha=ros2cs_sha,
+                ros2_for_unity_sha=ros2_for_unity_sha,
+            )
+            validate_archive_binary_hashes(archive, members, runtime_binary_hashes)
+            validate_archive_legal_files(members)
+    except (OSError, zipfile.BadZipFile) as error:
+        raise RuntimeError(f"Cannot read release ZIP '{zip_path}': {error}") from error
     return ReleaseArtifact(ros_distro, zip_path, sha256_path, manifest_path, ros2cs_sha, ros2_for_unity_sha)
 
 
@@ -323,11 +330,54 @@ def validate_release_artifacts(artifact_root: pathlib.Path, release_tag: str) ->
     return artifacts
 
 
+def snapshot_artifacts(source: pathlib.Path, snapshot: pathlib.Path) -> dict[str, str]:
+    digests = {}
+    for distro in REQUIRED_ROS_DISTROS:
+        for path in artifact_paths(source, distro):
+            destination = snapshot / path.relative_to(source)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            limit = MAX_ARCHIVE_BYTES if path.suffix == ".zip" else MAX_SIDECAR_BYTES
+            digest = hashlib.sha256()
+            with destination.open("xb") as output:
+                for chunk in file_blocks(path, limit):
+                    digest.update(chunk)
+                    output.write(chunk)
+            digests[path.name] = digest.hexdigest()
+    return digests
+
+
+def verify_attestation(args: argparse.Namespace, snapshot: pathlib.Path) -> dict[str, object]:
+    artifact_root = args.artifact_root.resolve()
+    allowed_signers = args.allowed_signers.resolve(strict=True)
+    if args.allowed_signers.absolute().is_relative_to(artifact_root) or allowed_signers.is_relative_to(artifact_root):
+        raise RuntimeError("The trusted allowed-signers file must be outside the artifact root.")
+    payload = read_small_file(args.attestation)
+    trusted_signers = snapshot / "allowed_signers"
+    trusted_signers.write_bytes(read_small_file(allowed_signers))
+    signature = snapshot / "attestation.sig"
+    signature.write_bytes(read_small_file(args.attestation.with_name(args.attestation.name + ".sig")))
+    result = subprocess.run(
+        [
+            "ssh-keygen", "-Y", "verify", "-f", str(trusted_signers),
+            "-I", ATTESTATION_SIGNER, "-n", ATTESTATION_NAMESPACE, "-s", str(signature),
+        ],
+        input=payload, capture_output=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("Release attestation signature verification failed.")
+    attestation = json.loads(payload)
+    if not isinstance(attestation, dict):
+        raise RuntimeError("Release attestation must contain a JSON object.")
+    if attestation.get("repository") != args.repo or attestation.get("releaseTag") != args.release_tag:
+        raise RuntimeError("Signed attestation does not identify this repository and release tag.")
+    return attestation
+
+
 def release_command(*, repo: str, release_tag: str, artifacts: list[ReleaseArtifact]) -> list[str]:
     """Build the explicit gh command that uploads every verified release asset."""
     notes = (
         "Windows standalone release for ROS 2 Humble, Jazzy, and Lyrical.\n\n"
-        "Each ZIP is verified against its SHA256 sidecar, manifest provenance, packaged metadata, and ros2cs_common.dll identity before upload."
+        "The release assets were verified against a signed build attestation."
     )
     command = [
         "gh",
@@ -336,6 +386,7 @@ def release_command(*, repo: str, release_tag: str, artifacts: list[ReleaseArtif
         release_tag,
         # Fail instead of creating a new tag if the checked tag disappeared before upload.
         "--verify-tag",
+        "--draft",
         "--repo",
         repo,
         "--title",
@@ -358,7 +409,7 @@ def is_prerelease_tag(release_tag: str) -> bool:
 def ensure_tag_matches_source(repo: str, release_tag: str, ros2_for_unity_sha: str) -> None:
     """Refuse publication when the remote tag does not point at the commit the artifacts were built from."""
     result = subprocess.run(
-        ["gh", "api", f"repos/{repo}/commits/{release_tag}", "--jq", ".sha"],
+        ["gh", "api", f"repos/{repo}/commits/refs/tags/{release_tag}", "--jq", ".sha"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -385,16 +436,34 @@ def ensure_remote_tag_exists(repo: str, release_tag: str) -> None:
         raise RuntimeError(f"Remote tag '{release_tag}' does not exist in '{repo}'.")
 
 
+def matching_releases(repo: str, release_tag: str) -> list[dict]:
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/releases", "--paginate", "--slurp"],
+        capture_output=True, check=True,
+    )
+    return [
+        release for page in json.loads(result.stdout) for release in page
+        if release["tag_name"] == release_tag
+    ]
+
+
 def ensure_release_absent(repo: str, release_tag: str) -> None:
     """Prevent an accidental overwrite or duplicate release upload."""
-    result = subprocess.run(
-        ["gh", "release", "view", release_tag, "--repo", repo],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if result.returncode == 0:
+    if matching_releases(repo, release_tag):
         raise RuntimeError(f"Release '{release_tag}' already exists in '{repo}'.")
+
+
+def verify_draft_assets(repo: str, release_tag: str, digests: dict[str, str]) -> int:
+    releases = matching_releases(repo, release_tag)
+    if len(releases) != 1 or releases[0]["draft"] is not True:
+        raise RuntimeError(f"Expected one draft release for '{release_tag}' in '{repo}'.")
+    release = releases[0]
+    assets = release["assets"]
+    uploaded = {asset["name"]: asset.get("digest") for asset in assets if asset["state"] == "uploaded"}
+    expected = {name: f"sha256:{digest}" for name, digest in digests.items()}
+    if len(assets) != len(expected) or uploaded != expected:
+        raise RuntimeError(f"GitHub draft assets do not match the signed attestation for '{release_tag}'.")
+    return release["id"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -403,7 +472,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--release-tag", required=True, help="Existing R2FU tag to publish, for example v0.8.0.")
     parser.add_argument("--artifact-root", type=pathlib.Path, default=default_artifact_root())
     parser.add_argument("--repo", default=DEFAULT_REPOSITORY)
-    parser.add_argument("--dry-run", action="store_true", help="Validate all artifacts and print the upload command only.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Verify the signed release locally without upload.")
+    mode.add_argument("--write-attestation", type=pathlib.Path, help="Write an unsigned build attestation on the trusted builder.")
+    parser.add_argument("--attestation", type=pathlib.Path, help="Build attestation with a detached .sig file.")
+    parser.add_argument("--allowed-signers", type=pathlib.Path, help="Trusted OpenSSH allowed-signers file.")
     return parser.parse_args(argv)
 
 
@@ -412,21 +485,54 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if not RELEASE_TAG_RE.fullmatch(args.release_tag):
         raise SystemExit(f"Invalid --release-tag: {args.release_tag}")
-    artifacts = validate_release_artifacts(args.artifact_root, args.release_tag)
-    print(f"Release artifact gate passed for {args.release_tag}:")
-    for artifact in artifacts:
-        print(f"  - {artifact.ros_distro}: {artifact.zip_path}")
+    if not REPOSITORY_RE.fullmatch(args.repo):
+        raise SystemExit("--repo must have the form owner/repository.")
+    if args.write_attestation:
+        if args.attestation or args.allowed_signers:
+            raise SystemExit("--write-attestation is a separate build-side operation.")
+    elif not args.attestation or not args.allowed_signers:
+        raise SystemExit("Publication requires --attestation and --allowed-signers.")
 
-    command = release_command(repo=args.repo, release_tag=args.release_tag, artifacts=artifacts)
-    if args.dry_run:
-        print("Dry run; GitHub release creation skipped.")
-        print(subprocess.list2cmdline(command))
-        return 0
+    private_root = pathlib.Path.home().resolve()
+    if private_root.is_relative_to(args.artifact_root.resolve()):
+        raise RuntimeError("The publisher's private home directory must be outside the artifact root.")
+    with tempfile.TemporaryDirectory(dir=private_root, prefix=".r2fu-release-") as directory:
+        snapshot = pathlib.Path(directory)
+        signed = None if args.write_attestation else verify_attestation(args, snapshot)
+        digests = snapshot_artifacts(args.artifact_root, snapshot)
+        if signed is not None and signed.get("assets") != digests:
+            raise RuntimeError("Snapshot asset digests do not match the signed attestation.")
+        artifacts = validate_release_artifacts(snapshot, args.release_tag)
+        attestation = {
+            "repository": args.repo,
+            "releaseTag": args.release_tag,
+            "ros2csSha": artifacts[0].ros2cs_sha,
+            "ros2ForUnitySha": artifacts[0].ros2_for_unity_sha,
+            "assets": digests,
+        }
+        if args.write_attestation:
+            with args.write_attestation.open("x", encoding="utf-8", newline="\n") as output:
+                json.dump(attestation, output, indent=2)
+                output.write("\n")
+            return 0
+        if signed != attestation:
+            raise RuntimeError("Snapshot source provenance does not match the signed attestation.")
+        print(f"Signed release artifact gate passed for {args.release_tag}.")
+        if args.dry_run:
+            return 0
 
-    ensure_remote_tag_exists(args.repo, args.release_tag)
-    ensure_tag_matches_source(args.repo, args.release_tag, artifacts[0].ros2_for_unity_sha)
-    ensure_release_absent(args.repo, args.release_tag)
-    subprocess.run(command, check=True)
+        ensure_remote_tag_exists(args.repo, args.release_tag)
+        ensure_tag_matches_source(args.repo, args.release_tag, artifacts[0].ros2_for_unity_sha)
+        ensure_release_absent(args.repo, args.release_tag)
+        subprocess.run(release_command(repo=args.repo, release_tag=args.release_tag, artifacts=artifacts), check=True)
+        draft_id = verify_draft_assets(args.repo, args.release_tag, digests)
+        ensure_remote_tag_exists(args.repo, args.release_tag)
+        ensure_tag_matches_source(args.repo, args.release_tag, artifacts[0].ros2_for_unity_sha)
+        subprocess.run(
+            ["gh", "api", f"repos/{args.repo}/releases/{draft_id}", "--method", "PATCH", "-F", "draft=false",
+             "--jq", ".html_url"],
+            check=True,
+        )
     return 0
 
 

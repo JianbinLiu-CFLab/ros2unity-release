@@ -17,6 +17,8 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -292,8 +294,81 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             rewrite_archive(self.jazzy_zip(artifact_root),
                             lambda entries: entries + [("Ros2ForUnity/NOTICE", b"stale asset notice")])
 
-            with self.assertRaisesRegex(RuntimeError, "2 entries named 'Ros2ForUnity/NOTICE'"):
+            with self.assertRaisesRegex(RuntimeError, "ZIP path collision.*Ros2ForUnity/NOTICE"):
                 module.validate_release_artifacts(artifact_root, self.release_tag)
+
+    def test_rejects_inconsistent_directory_spelling(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            self.write_all_artifacts(module, artifact_root)
+            rewrite_archive(self.jazzy_zip(artifact_root), lambda entries: entries + [
+                ("Ros2ForUnity/Docs/Readme.txt", b"readme"),
+                ("Ros2ForUnity/docs/Notes.txt", b"notes"),
+            ])
+            with self.assertRaisesRegex(RuntimeError, "ZIP path collision"):
+                module.validate_release_artifacts(artifact_root, self.release_tag)
+
+    def test_publication_requires_signed_attestation(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            self.write_all_artifacts(module, artifact_root)
+            with mock.patch.object(module, "ensure_remote_tag_exists", autospec=True) as remote_tag, \
+                    mock.patch.object(module.subprocess, "run", autospec=True):
+                with self.assertRaisesRegex(SystemExit, "requires --attestation"):
+                    module.main(["--artifact-root", directory, "--release-tag", self.release_tag])
+                remote_tag.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required to test signing")
+    def test_attestation_covers_the_zip_and_its_sidecars(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            artifacts = root / "artifacts"
+            self.write_all_artifacts(module, artifacts)
+            attestation = root / "release.json"
+            args = ["--artifact-root", str(artifacts), "--release-tag", self.release_tag]
+            self.assertEqual(module.main([*args, "--write-attestation", str(attestation)]), 0)
+
+            key = root / "builder"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+            subprocess.run([
+                "ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "ros2unity-release", str(attestation)
+            ], check=True)
+            signers = root / "allowed_signers"
+            signers.write_text("r2fu-release-builder " + key.with_suffix(".pub").read_text(encoding="utf-8"),
+                               encoding="utf-8")
+            signed_args = [*args, "--attestation", str(attestation), "--allowed-signers", str(signers), "--dry-run"]
+            self.assertEqual(module.main(signed_args), 0)
+
+            manifest = self.jazzy_zip(artifacts).with_suffix(".manifest.json")
+            with manifest.open("a", encoding="utf-8") as output:
+                output.write("\n")
+            with self.assertRaisesRegex(RuntimeError, "asset digests do not match"):
+                module.main(signed_args)
+
+    def test_draft_asset_gate_checks_github_digests(self):
+        module = load_module()
+        digest = "a" * 64
+        expected = {"artifact.zip": digest}
+        asset = {"name": "artifact.zip", "state": "uploaded", "digest": f"sha256:{digest}"}
+        release = {"id": 31, "draft": True, "assets": [asset]}
+        with mock.patch.object(module, "matching_releases", return_value=[release]):
+            self.assertEqual(module.verify_draft_assets("owner/repo", self.release_tag, expected), 31)
+            asset["digest"] = None
+            with self.assertRaisesRegex(RuntimeError, "GitHub draft assets do not match"):
+                module.verify_draft_assets("owner/repo", self.release_tag, expected)
+
+    def test_archive_member_limit_is_checked_before_reading_metadata(self):
+        module = load_module()
+        import r2fu_zip
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            self.write_all_artifacts(module, artifact_root)
+            with mock.patch.object(r2fu_zip, "MAX_MEMBER_BYTES", 16):
+                with self.assertRaisesRegex(RuntimeError, "ZIP exceeds the decompression limits"):
+                    module.validate_release_artifacts(artifact_root, self.release_tag)
 
     def test_release_command_uploads_zip_checksums_and_manifests(self):
         module = load_module()
@@ -311,6 +386,7 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
 
             self.assertEqual(command[:3], ["gh", "release", "create"])
             self.assertIn("--verify-tag", command)
+            self.assertIn("--draft", command)
             self.assertIn(self.release_tag, command)
             self.assertEqual(sum(path.endswith(".zip") for path in command), 3)
             self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 3)
@@ -332,7 +408,7 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
 
         with mock.patch.object(module.subprocess, "run", return_value=fake_run(built_sha)) as run:
             module.ensure_tag_matches_source("owner/repo", "v1.0.0-rc.1", built_sha)
-        self.assertEqual(run.call_args.args[0][:3], ["gh", "api", "repos/owner/repo/commits/v1.0.0-rc.1"])
+        self.assertEqual(run.call_args.args[0][:3], ["gh", "api", "repos/owner/repo/commits/refs/tags/v1.0.0-rc.1"])
 
         with mock.patch.object(module.subprocess, "run", return_value=fake_run("b" * 40)):
             with self.assertRaisesRegex(RuntimeError, "points at"):

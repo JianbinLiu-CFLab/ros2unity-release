@@ -111,22 +111,41 @@ logs and validation reports remain under its compact `.build\m` run root. Use
 ## Release Publishing
 
 Use the publisher only after all three `--release-tag` rebuilds have passed and
-the R2FU tag already exists on GitHub. It rejects any ZIP whose sidecar,
-manifest provenance, or packaged metadata is inconsistent, and rejects a mix
-of artifacts built from different `ros2cs` or R2FU commits. It uploads the
-three ZIPs plus their matching SHA256 and manifest files as one release.
+the R2FU tag already exists on GitHub. The build attestation binds the
+repository, tag, both source commits and SHA-256 digests of all nine release
+assets. Generate and sign it on the trusted builder while its newly validated
+outputs are still in protected build storage. Use a dedicated OpenSSH signing
+key held by the builder.
 
 ```powershell
-python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc.1 --dry-run
-python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc.1
+python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc.1 --write-attestation .\release-attestation.json
+ssh-keygen -Y sign -f C:\protected\release-builder-key -n ros2unity-release .\release-attestation.json
 ```
 
-The publisher refuses an existing release rather than overwriting assets. It
-also refuses a remote tag that does not point at the R2FU commit recorded in
-the manifests, and publishes suffixed tags (for example `v1.0.0-rc.1`) as
-GitHub prereleases so they never become the latest release. `gh release
-create` runs with `--verify-tag`, so a tag removed after the check fails the
-upload instead of being recreated.
+On the publisher, provision an OpenSSH allowed-signers file through a trusted
+channel. Put the approved public key on a line beginning with
+`r2fu-release-builder` and keep the file outside the staging tree in a location
+writable only by release administrators. Pass the attestation alongside its
+detached `.sig` file.
+
+```powershell
+$releaseArgs = @(
+    "--release-tag", "v1.0.0-rc.1",
+    "--attestation", ".\release-attestation.json",
+    "--allowed-signers", "C:\protected\allowed_signers"
+)
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --dry-run
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs
+```
+
+The publisher copies the assets into a temporary directory in its private
+home and verifies every digest, embedded metadata and source identity.
+It checks that the remote tag points at the attested R2FU commit and
+requires the tag to exist before uploading. It refuses existing releases,
+including drafts. The publisher starts a new GitHub release as a draft and
+makes it public only after the API reports the expected SHA-256 digest for
+every uploaded asset. An upload or verification failure leaves any created
+release in draft. Suffixed tags are published as prereleases.
 
 `--artifact-root` must contain `<distro>\windows_x86_64\` for Humble, Jazzy and
 Lyrical. The publisher covers the Windows ZIPs only; the WSL2 Linux ZIP is not
@@ -278,13 +297,14 @@ python .\Scripts\smoke\smoke_r2fu_windows_player.py --ros-distro jazzy --target 
 For Unity Editor ROS 2 / DDS smoke tests:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Scripts\firewall\Set-UnityFirewallRules.ps1 -Mode Install
-powershell -ExecutionPolicy Bypass -File .\Scripts\firewall\Set-UnityFirewallRules.ps1 -Mode Status
-powershell -ExecutionPolicy Bypass -File .\Scripts\firewall\Set-UnityFirewallRules.ps1 -Mode Remove
+.\Set-UnityFirewallRules.ps1 -Mode Install
+.\Set-UnityFirewallRules.ps1 -Mode Status
+.\Set-UnityFirewallRules.ps1 -Mode Remove
 ```
 
-`Install` and `Remove` auto-restart elevated when administrator access is
-required. `Status` can run without elevation.
+Run `Install` and `Remove` in an administrator Windows PowerShell session
+from a reviewed copy in a directory writable only by administrators.
+The helper uses the system NetSecurity module. `Status` can run without elevation.
 
 ## Version Bump Helper
 

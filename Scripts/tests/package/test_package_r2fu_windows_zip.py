@@ -9,6 +9,7 @@
 
 import importlib.util
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -94,6 +95,42 @@ def load_module():
 
 
 class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
+    def test_package_scan_rejects_a_linked_staging_directory(self):
+        module = load_module()
+        with workspace_tempdir() as directory:
+            root = pathlib.Path(directory)
+            asset_dir = root / "Ros2ForUnity"
+            resource_dir = asset_dir / "resources"
+            resource_dir.mkdir(parents=True)
+            alias = asset_dir / "resource-copy"
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(resource_dir), str(alias))
+            else:
+                alias.symlink_to(resource_dir, target_is_directory=True)
+            with self.assertRaisesRegex(RuntimeError, "Linked package entry"):
+                module.iter_package_files(asset_dir)
+
+    def test_rejects_hard_links_before_replacing_existing_outputs(self):
+        module = load_module()
+        with workspace_tempdir() as directory:
+            root = pathlib.Path(directory)
+            asset_dir = root / "Ros2ForUnity"
+            asset_dir.mkdir()
+            original = asset_dir / "file.txt"
+            original.write_text("normal staged file", encoding="utf-8")
+            os.link(original, asset_dir / "file-copy.txt")
+            r2fu_root = root / "r2fu"
+            write_legal_files(r2fu_root)
+            output = root / "out"
+            output.mkdir()
+            existing_zip = output / f"{module.DEFAULT_ARTIFACT_BASENAME}.zip"
+            existing_zip.write_bytes(b"previous output")
+            with self.assertRaisesRegex(RuntimeError, "Hard-linked package entry"):
+                module.package_asset(asset_dir=asset_dir, output_dir=output, ros2_for_unity_root=r2fu_root)
+            self.assertEqual(existing_zip.read_bytes(), b"previous output")
+            self.assertEqual(list(output.iterdir()), [existing_zip])
+
     def test_default_paths_are_workspace_relative(self):
         module = load_module()
         workspace_root = SCRIPT_PATH.resolve().parents[2]
