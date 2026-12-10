@@ -27,6 +27,18 @@ Run all script unit tests:
 python -m unittest discover -s .\Scripts\tests -t .\Scripts
 ```
 
+### Python and ZIP Compatibility
+
+The shared ZIP validator supports CPython 3.10 through 3.14. The central
+directory preflight uses the private `zipfile._EndRecData()` API to check the
+index size and declared member count before `ZipFile` loads the entries.
+Run the ZIP32, ZIP64 and index-limit checks with each CPython version when
+changing the preflight or expanding the supported range.
+
+```powershell
+python -B -m unittest Scripts.tests.validate.test_validate_r2fu_native_plugin_inventory.R2FUZipCompatibilityTests
+```
+
 ## Rebuild Entry Points
 
 Use the distro-specific wrappers for normal work:
@@ -151,6 +163,21 @@ release in draft. Suffixed tags are published as prereleases.
 Lyrical. The publisher covers the Windows ZIPs only; the WSL2 Linux ZIP is not
 part of a release.
 
+### Recover a Failed Draft
+
+1. Open **Releases** in the destination repository and find the exact tag.
+   Confirm the release is marked **Draft** before cleanup. If it is already
+   public, leave it in place and investigate the published release.
+2. Identify the failure before retrying. Compare the draft asset names and
+   SHA-256 digests with the signed attestation and confirm that the tag still
+   resolves to the attested R2FU commit. [GitHub release assets API](https://docs.github.com/en/rest/releases/assets#list-release-assets)
+3. Delete only the verified draft from the **Releases** page and keep the Git
+   tag. If the failed run left no draft, proceed directly to retry after
+   resolving the failure. [GitHub release management](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#deleting-a-release)
+4. Repeat the signed dry run and publication commands above. If the approved
+   build outputs changed, generate and sign a fresh attestation on the trusted
+   builder first.
+
 ## Validation Ladder
 
 The rebuild orchestrator calls:
@@ -177,9 +204,11 @@ distro). Restore a missing baseline with:
 python .\Scripts\validate\fetch_r2fu_inventory_baseline.py --ros-distro all
 ```
 
-The script accepts a ZIP only when its SHA-256 equals the pin and never replaces a
-local ZIP with another hash. Without the baseline the validation still rejects
-DLLs from the other OpenSSL line and prints the restore command.
+The fetch script accepts a ZIP only when its SHA-256 equals the pin and never
+replaces a local ZIP with another hash. Inventory validation checks that pin
+against a temporary snapshot and reads the DLL list from the verified snapshot.
+Without the baseline the validation still rejects DLLs from the other OpenSSL
+line and prints the restore command.
 
 The zip step happens after validation, inside `rebuild_r2fu_windows_zip.py`, via:
 
