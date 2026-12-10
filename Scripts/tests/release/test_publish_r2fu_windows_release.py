@@ -320,33 +320,109 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
                     module.main(["--artifact-root", directory, "--release-tag", self.release_tag])
                 remote_tag.assert_not_called()
 
+    def write_signed_release(self, module, root: pathlib.Path):
+        artifacts = root / "artifacts"
+        self.write_all_artifacts(module, artifacts)
+        attestation = root / "release.json"
+        args = ["--artifact-root", str(artifacts), "--release-tag", self.release_tag, "--repo", "owner/repo"]
+        with mock.patch.object(module.subprocess, "run", side_effect=AssertionError("Expected local attestation")):
+            self.assertEqual(module.main([*args, "--write-attestation", str(attestation)]), 0)
+
+        key = root / "builder"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        subprocess.run([
+            "ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "ros2unity-release", str(attestation)
+        ], check=True, capture_output=True)
+        signers = root / "allowed_signers"
+        signers.write_text("r2fu-release-builder " + key.with_suffix(".pub").read_text(encoding="utf-8"),
+                           encoding="utf-8")
+        return artifacts, attestation, [*args, "--attestation", str(attestation), "--allowed-signers", str(signers)]
+
     @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required to test signing")
     def test_attestation_covers_the_zip_and_its_sidecars(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            artifacts = root / "artifacts"
-            self.write_all_artifacts(module, artifacts)
-            attestation = root / "release.json"
-            args = ["--artifact-root", str(artifacts), "--release-tag", self.release_tag]
-            self.assertEqual(module.main([*args, "--write-attestation", str(attestation)]), 0)
-
-            key = root / "builder"
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-            subprocess.run([
-                "ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "ros2unity-release", str(attestation)
-            ], check=True)
-            signers = root / "allowed_signers"
-            signers.write_text("r2fu-release-builder " + key.with_suffix(".pub").read_text(encoding="utf-8"),
-                               encoding="utf-8")
-            signed_args = [*args, "--attestation", str(attestation), "--allowed-signers", str(signers), "--dry-run"]
-            self.assertEqual(module.main(signed_args), 0)
+            artifacts, _, signed_args = self.write_signed_release(module, pathlib.Path(directory))
+            dry_run = [*signed_args, "--dry-run"]
+            self.assertEqual(module.main(dry_run), 0)
 
             manifest = self.jazzy_zip(artifacts).with_suffix(".manifest.json")
             with manifest.open("a", encoding="utf-8") as output:
                 output.write("\n")
             with self.assertRaisesRegex(RuntimeError, "asset digests do not match"):
-                module.main(signed_args)
+                module.main(dry_run)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required to test signing")
+    def test_publication_requires_success_at_each_remote_step(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts, attestation, args = self.write_signed_release(module, pathlib.Path(directory))
+            digests = json.loads(attestation.read_bytes())["assets"]
+            assets = [
+                {"name": name, "state": "uploaded", "digest": f"sha256:{digest}"} for name, digest in digests.items()
+            ]
+            draft = {"id": 71, "tag_name": self.release_tag, "draft": True, "assets": assets}
+            bad_draft = {**draft, "assets": [{**assets[0], "digest": "sha256:" + "0" * 64}, *assets[1:]]}
+            tag_ref = ["gh", "api", f"repos/owner/repo/git/ref/tags/{self.release_tag}"]
+            tag_commit = ["gh", "api", f"repos/owner/repo/commits/refs/tags/{self.release_tag}", "--jq", ".sha"]
+            list_releases = ["gh", "api", "repos/owner/repo/releases", "--paginate", "--slurp"]
+            workflow = {
+                "initial tag": (tag_ref, b""),
+                "initial source": (tag_commit, self.ros2_for_unity_sha),
+                "release absence": (list_releases, b"[[]]"),
+                "draft upload": (["gh", "release", "create", self.release_tag], b""),
+                "asset verification": (list_releases, json.dumps([[draft]]).encode("utf-8")),
+                "final tag": (tag_ref, b""),
+                "final source": (tag_commit, self.ros2_for_unity_sha),
+                "publication": (["gh", "api", "repos/owner/repo/releases/71", "--method", "PATCH",
+                                 "-F", "draft=false"], b""),
+            }
+            cases = [
+                (None, 0, b"", None, ""),
+                ("draft upload", 1, b"", subprocess.CalledProcessError, "non-zero exit status 1"),
+                ("asset verification", 0, json.dumps([[bad_draft]]).encode("utf-8"),
+                 RuntimeError, "GitHub draft assets do not match"),
+                ("final source", 0, "c" * 40, RuntimeError, "points at"),
+                ("publication", 1, b"", subprocess.CalledProcessError, "non-zero exit status 1"),
+            ]
+            steps = list(workflow)
+            run_process = subprocess.run
+            for failed_step, status, failure_output, exception, message in cases:
+                with self.subTest(failed_step=failed_step):
+                    calls = []
+
+                    def run(command, **kwargs):
+                        if command[:3] == ["ssh-keygen", "-Y", "verify"]:
+                            return run_process(command, **kwargs)
+                        self.assertLess(len(calls), len(steps), command)
+                        step = steps[len(calls)]
+                        prefix, stdout = workflow[step]
+                        self.assertEqual(command[:len(prefix)], prefix)
+                        calls.append(step)
+                        if step == "draft upload":
+                            self.assertIn("--draft", command)
+                            self.assertIn("--verify-tag", command)
+                            paths = [pathlib.Path(arg) for arg in command if pathlib.Path(arg).name in digests]
+                            self.assertEqual(len(paths), len(digests))
+                            self.assertTrue(all(not path.is_relative_to(artifacts) for path in paths))
+                            self.assertEqual({path.name: module.sha256_file(path) for path in paths}, digests)
+                        result = subprocess.CompletedProcess(
+                            command,
+                            status if step == failed_step else 0,
+                            failure_output if step == failed_step else stdout,
+                        )
+                        if kwargs.get("check"):
+                            result.check_returncode()
+                        return result
+
+                    with mock.patch.object(module.subprocess, "run", side_effect=run):
+                        if exception is None:
+                            self.assertEqual(module.main(args), 0)
+                            self.assertEqual(calls, steps)
+                        else:
+                            with self.assertRaisesRegex(exception, message):
+                                module.main(args)
+                            self.assertEqual(calls, steps[:steps.index(failed_step) + 1])
 
     def test_draft_asset_gate_checks_github_digests(self):
         module = load_module()

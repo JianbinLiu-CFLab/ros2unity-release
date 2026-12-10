@@ -131,6 +131,30 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
             self.assertEqual(existing_zip.read_bytes(), b"previous output")
             self.assertEqual(list(output.iterdir()), [existing_zip])
 
+    def test_rejects_zip_outside_contract_before_replacing_outputs(self):
+        module = load_module()
+        with workspace_tempdir() as directory:
+            root = pathlib.Path(directory)
+            asset_dir = root / "Ros2ForUnity"
+            write_required_asset_files(asset_dir)
+            r2fu_root = root / "r2fu"
+            write_legal_files(r2fu_root)
+            output = root / "out"
+            args = {"asset_dir": asset_dir, "output_dir": output, "ros2_for_unity_root": r2fu_root}
+            previous = module.package_asset(**args)
+            previous_files = {
+                path: path.read_bytes() for path in (previous.zip_path, previous.sha256_path, previous.manifest_path)
+            }
+
+            deep_directory = asset_dir.joinpath(*(["d"] * 24))
+            deep_directory.mkdir(parents=True)
+            (deep_directory / "readme.txt").write_text("staged documentation", encoding="utf-8")
+            with self.assertRaisesRegex(zipfile.BadZipFile, "Invalid ZIP member name"):
+                module.package_asset(**args)
+            self.assertEqual(set(output.iterdir()), set(previous_files))
+            for path, expected in previous_files.items():
+                self.assertEqual(path.read_bytes(), expected)
+
     def test_default_paths_are_workspace_relative(self):
         module = load_module()
         workspace_root = SCRIPT_PATH.resolve().parents[2]
@@ -266,7 +290,7 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
 
         with workspace_tempdir() as temp_dir:
             root = pathlib.Path(temp_dir)
-            asset_dir = root / "Ros2ForUnity"
+            asset_dir = root / "custom-staging-directory"
             write_required_asset_files(asset_dir)
             r2fu_root = root / "worktree-a"
             write_legal_files(r2fu_root)

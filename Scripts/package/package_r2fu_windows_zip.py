@@ -28,6 +28,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from r2fu_zip import ASSET_ROOT, checked_zip
+
 if os.name == "nt":
     import ctypes
     from ctypes import wintypes
@@ -265,7 +268,7 @@ def open_package_file(path: pathlib.Path):
 def relative_zip_name(asset_dir: pathlib.Path, file_path: pathlib.Path) -> str:
     if file_path == asset_dir or asset_dir in file_path.parents:
         relative = file_path.relative_to(asset_dir).as_posix()
-        return f"{asset_dir.name}/{relative}"
+        return f"{ASSET_ROOT}/{relative}"
 
     streaming_assets = asset_dir.parent / "StreamingAssets"
     relative = file_path.relative_to(streaming_assets).as_posix()
@@ -282,7 +285,7 @@ def legal_files(ros2_for_unity_root: pathlib.Path) -> list[pathlib.Path]:
 
 def write_zip(asset_dir: pathlib.Path, zip_path: pathlib.Path, legal: list[pathlib.Path] | None = None) -> int:
     """Zip the asset; each legal file goes to the asset root and replaces an asset file of the same name."""
-    legal_entries = {f"{asset_dir.name}/{path.name}": path for path in legal or []}
+    legal_entries = {f"{ASSET_ROOT}/{path.name}": path for path in legal or []}
     entries = {relative_zip_name(asset_dir, path): path for path in iter_package_files(asset_dir)}
     entries.update(legal_entries)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
@@ -567,7 +570,9 @@ def package_asset(
     with tempfile.TemporaryDirectory(dir=output_dir, prefix=".r2fu-package-") as directory:
         staging = pathlib.Path(directory)
         staged_zip = staging / zip_path.name
-        zip_entry_count = write_zip(asset_dir, staged_zip, legal)
+        write_zip(asset_dir, staged_zip, legal)
+        with checked_zip(staged_zip) as (_, members):
+            zip_entry_count = len(members)
         digest = sha256_file(staged_zip)
         (staging / sha256_path.name).write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
         write_manifest(

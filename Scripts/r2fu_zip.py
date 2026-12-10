@@ -19,7 +19,8 @@ MAX_MEMBERS = 10_000
 MAX_PATH_DEPTH = 24
 MAX_RATIO = 256
 BLOCK_BYTES = 1024**2
-PACKAGE_ROOTS = {"Ros2ForUnity", "StreamingAssets"}
+ASSET_ROOT = "Ros2ForUnity"
+PACKAGE_ROOTS = {ASSET_ROOT, "StreamingAssets"}
 INVALID_COMPONENT = re.compile(r'[<>:"\\|?*~\x00-\x1f\x7f]')
 DEVICE_NAME = re.compile(r"CON(?:IN\$|OUT\$)?|PRN|AUX|NUL|(?:COM|LPT)[0-9]")
 
