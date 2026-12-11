@@ -1,0 +1,24 @@
+name: Windows OpenSSL preflight
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-openssl-preflight.yml
+      - Scripts/validate/run_r2fu_windows_validation.ps1
+      - Scripts/validate/validate_r2fu_windows_openssl.py
+      - Scripts/tests/validate/test_validate_r2fu_windows_openssl.py
+
+permissions:
+  contents: read
+
+jobs:
+  openssl-preflight:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test the CMake OpenSSL preflight
+        run: |
+          Get-Command cmake,ninja -CommandType Application -ErrorAction Stop
+          python -B -m unittest discover -s Scripts/tests -t Scripts -p test_validate_r2fu_windows_openssl.py -v

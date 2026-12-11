@@ -156,6 +156,7 @@ $ros2Root = Join-Path -Path $workspaceRoot -ChildPath "ros2-windows\ros2_$RosDis
 $overlayValidationScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_ros2cs_overlay.py"
 $nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\verify_r2fu_native_plugin_bootstrap.py"
 $nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_native_plugin_inventory.py"
+$opensslPreflightScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_windows_openssl.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
 $nativePluginBaseline = Get-Content -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath "native_inventory_baseline.json") -Raw | ConvertFrom-Json
 $defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("{0}\{1}\Ros2ForUnity_{1}_standalone_windows_x86_64.zip" -f $nativePluginBaseline.localDir, $RosDistro)
@@ -910,6 +911,16 @@ try {
     }
 
     if (-not $SkipBuild) {
+        Invoke-RosCommand `
+            -Name "Windows OpenSSL preflight" `
+            -WorkingDirectory $workspaceRoot `
+            -Command @(
+                "python", $opensslPreflightScript,
+                "--ros-distro", $RosDistro,
+                "--ros2-root", $ros2Root,
+                "--build-base", $mappedBuildBase
+            )
+
         Invoke-RosCommand `
             -Name "ros2cs dependency import" `
             -WorkingDirectory $mappedRos2csRoot `

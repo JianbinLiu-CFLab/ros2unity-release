@@ -95,6 +95,10 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
         self.assertNotEqual(pathlib.Path(path_mapping["mappedRos2csBuildBase"]), run_root / "build")
         self.assertEqual(set(path_mapping["drives"]), {"build", "r2fu", "ros2cs"})
         rows_by_name = {row["name"]: row for row in summary["rows"]}
+        order = list(rows_by_name)
+        self.assertLess(order.index("Windows OpenSSL preflight"), order.index("ros2cs dependency import"))
+        self.assertIn("--ros-distro jazzy", rows_by_name["Windows OpenSSL preflight"]["command"])
+        self.assertIn(path_mapping["mappedRos2csBuildBase"], rows_by_name["Windows OpenSSL preflight"]["command"])
         self.assertEqual(
             pathlib.Path(rows_by_name["r2fu standalone build"]["cwd"]),
             pathlib.Path(path_mapping["mappedR2fuRoot"]),
