@@ -12,6 +12,7 @@ Modifications by Jianbin Liu:
 - Used the v1.0.0-rc.1 ZIPs as the default native plugin inventory baseline.
 - Read the baseline tag, path and SHA-256 from native_inventory_baseline.json, and kept the forbidden DLL check when the baseline ZIP is absent.
 - Moved the default baseline to the published v1.0.0-rc.2 ZIPs.
+- Moved the default baseline to the stable v1.0.0 Windows ZIPs.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
