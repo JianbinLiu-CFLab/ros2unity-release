@@ -16,6 +16,11 @@ import sys
 import time
 import zipfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "release"))
+import publish_r2fu_windows_release as publisher
+from rebuild_r2fu_windows_zip import validate_release_source_identity
+
 
 DEFAULT_ARTIFACT_BASENAME = "Ros2ForUnity_jazzy_standalone_ubuntu_wsl2_x86_64"
 DEFAULT_PLATFORM = "ubuntu_wsl2_x86_64"
@@ -100,7 +105,7 @@ def wsl_args(distro: str | None) -> list[str]:
 
 
 def wsl_command(distro: str | None, *command: str) -> list[str]:
-    return [*wsl_args(distro), "--", *command]
+    return [*wsl_args(distro), "-e", *command]
 
 
 def wsl_path(path: pathlib.Path, *, distro: str | None) -> str:
@@ -314,6 +319,7 @@ rm -f "$ZIP_PATH" "$SHA_PATH" "$MANIFEST_INPUT"
 
 export ASSET LINUX_PLUGINS MANIFEST_INPUT R2FU_WORK ZIP_PATH LDD_LOG
 python3 - <<'PY'
+import hashlib
 import json
 import os
 import pathlib
@@ -341,6 +347,9 @@ summary = {{
     "nativePluginFileCount": len(native),
     "managedPluginFileCount": len([p for p in (asset / "Plugins").glob("*.dll")]),
     "metadataFileCount": len([p for p in asset.rglob("metadata_*.xml")]),
+    "runtimeBinaryHashes": {{
+        "Plugins/ros2cs_common.dll": hashlib.sha256((asset / "Plugins/ros2cs_common.dll").read_bytes()).hexdigest(),
+    }},
     "lddLog": str(ldd_log),
     "lddMissingDependencies": False,
     "zipPath": str(zip_path),
@@ -382,6 +391,7 @@ def write_manifest(
     wsl_summary: dict[str, object],
     log_path: pathlib.Path,
     backup_dir: pathlib.Path | None,
+    release_provenance: dict[str, str] | None = None,
 ) -> None:
     manifest = {
         "artifactName": artifact_name,
@@ -421,6 +431,29 @@ def write_manifest(
             "DDS discovery, Foxglove connectivity, native Ubuntu runtime, and product readiness are not claimed by this artifact script.",
         ],
     }
+    if release_provenance is not None:
+        hashes = publisher.require_runtime_binary_hashes(wsl_summary, "WSL build summary")
+        with publisher.checked_zip(zip_path) as (archive, members):
+            publisher.validate_archive_metadata(
+                archive, members,
+                ros_distro=DEFAULT_ROS_DISTRO,
+                release_tag=release_provenance["releaseTag"],
+                ros2cs_sha=release_provenance["ros2csSha"],
+                ros2_for_unity_sha=release_provenance["ros2ForUnitySha"],
+                platform=DEFAULT_PLATFORM,
+            )
+            publisher.validate_archive_binary_hashes(archive, members, hashes)
+            publisher.validate_archive_legal_files(members)
+        manifest["runtimeBinaryHashes"] = hashes
+        manifest["release"] = {
+            **release_provenance,
+            "metadata": {
+                "releaseTag": release_provenance["releaseTag"],
+                "rosDistro": DEFAULT_ROS_DISTRO,
+                "ros2ForUnityMetadataPath": publisher.R2FU_METADATA_PATH,
+                "ros2csMetadataPaths": list(publisher.ros2cs_metadata_paths(DEFAULT_PLATFORM)),
+            },
+        }
     if backup_dir is not None:
         manifest["previousArtifactBackup"] = str(backup_dir)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -435,6 +468,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--logs-dir", type=pathlib.Path, default=default_logs_dir())
     parser.add_argument("--temp-dir", type=pathlib.Path, default=default_temp_dir())
     parser.add_argument("--artifact-basename", default=DEFAULT_ARTIFACT_BASENAME)
+    parser.add_argument("--r2fu-root", type=pathlib.Path)
+    parser.add_argument("--ros2cs-root", type=pathlib.Path)
+    parser.add_argument("--release-tag", help="Require clean tagged sources, a matching pin, and archive provenance.")
     parser.add_argument("--skip-tests", action="store_true", help="Build and package only; skip ros2cs_tests.")
     parser.add_argument("--keep-workspace", action="store_true", help="Keep the WSL workspace after completion.")
     parser.add_argument("--no-clean-workspace", action="store_true", help="Reuse the WSL workspace instead of deleting it first.")
@@ -446,10 +482,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     root = workspace_root()
-    r2fu_repo = root / "ros2-for-unity"
-    ros2cs_repo = root / "ros2cs"
+    r2fu_repo = (args.r2fu_root or root / "ros2-for-unity").resolve()
+    ros2cs_repo = (args.ros2cs_root or root / "ros2cs").resolve()
     if args.parallel_workers < 1:
         raise ValueError("--parallel-workers must be positive")
+
+    release_provenance = None
+    if args.release_tag:
+        if args.skip_tests or args.no_clean_workspace:
+            raise ValueError("--release-tag requires a clean WSL workspace and ros2cs tests")
+        release_provenance = validate_release_source_identity(
+            ros2cs_root=ros2cs_repo,
+            ros2_for_unity_root=r2fu_repo,
+            release_tag=args.release_tag,
+        )
 
     source_r2fu = git_info(r2fu_repo)
     source_ros2cs = git_info(ros2cs_repo)
@@ -525,6 +571,7 @@ def main(argv: list[str] | None = None) -> int:
         wsl_summary=wsl_summary,
         log_path=run_log_path,
         backup_dir=backup_dir,
+        release_provenance=release_provenance,
     )
 
     print("")

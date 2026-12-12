@@ -38,10 +38,9 @@ ignored by this repository.
 - Do not track generated artifacts, build outputs, or nested repository contents.
 - Keep `ros2cs` and `ros2-for-unity` commits, PRs, and releases in their own repos.
 - Use this repo to make the release process reproducible. It produces three kinds of output:
-  - Release artifacts: the Humble, Jazzy and Lyrical Windows ZIPs, published by
-    `Scripts\release\publish_r2fu_windows_release.py`.
-  - Validation artifacts: the Jazzy Ubuntu WSL2 ZIP. It has no `--release-tag`
-    gate and is not uploaded to the GitHub release.
+  - Release artifacts: the Humble, Jazzy and Lyrical Windows ZIPs and the
+    Jazzy Ubuntu x86_64 ZIP built in WSL2. Each ZIP is published with its
+    checksum and manifest.
   - Runtime evidence: Unity Player smoke on Windows and Linux (WSL2).
 - Suffixed tags (`-rc.N`) are published as prereleases.
 
@@ -60,8 +59,8 @@ ignored by this repository.
    `ros2cs.repos` pins the tagged `ros2cs` commit.
 5. Build the Humble, Jazzy and Lyrical Windows release ZIPs with clean
    `--release-tag` rebuilds or the Windows release matrix.
-6. Build the Jazzy Ubuntu WSL2 ZIP from the same source commits for Linux
-   validation. It is not part of the GitHub release.
+6. Build the Jazzy Ubuntu WSL2 ZIP with `--release-tag` from the same
+   tagged source commits.
 7. Collect Unity evidence on the rebuilt ZIPs: R2FU `tests\UnityTestHost`
    EditMode and PlayMode, Mono/IL2CPP host Players, Windows Player smoke for all
    three distros, and Jazzy Linux Player smoke under WSL2.

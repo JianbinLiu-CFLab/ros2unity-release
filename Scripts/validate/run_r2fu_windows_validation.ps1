@@ -57,6 +57,10 @@ Default ladder:
 Maximum native Ninja jobs for this R2FU child. R2FU serializes colcon package
 scheduling so this value remains a real per-child limit.
 
+.PARAMETER Redeploy
+Refresh both Unity asset directories from the standalone installation already
+under RunRoot. Use with SkipBuild and an existing Ros2ForUnity staging tree.
+
 .EXAMPLE
 .\Scripts\validate\run_r2fu_windows_validation.ps1 -DryRun
 #>
@@ -66,6 +70,7 @@ param(
     [switch]$Clean,
     [switch]$DryRun,
     [switch]$SkipBuild,
+    [switch]$Redeploy,
     [switch]$SkipTests,
     [switch]$SkipAssetSanity,
     [switch]$ConsoleDirect,
@@ -84,6 +89,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+if ($Redeploy -and (-not $SkipBuild -or $Clean)) {
+    throw "-Redeploy requires -SkipBuild without -Clean."
+}
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $workspaceRoot = [System.IO.Path]::GetFullPath((Join-Path -Path $scriptDir -ChildPath "..\.."))
@@ -527,7 +535,7 @@ function Invoke-AssetSanity {
     foreach ($relativePath in $requiredFiles) {
         $checkRoot = if ($relativePath.StartsWith("StreamingAssets\")) { $assetInstallRoot } else { $pluginRoot }
         $candidate = Join-Path -Path $checkRoot -ChildPath $relativePath
-        $exists = Test-Path -LiteralPath $candidate
+        $exists = Test-Path -LiteralPath $candidate -PathType Leaf
         $lines.Add(("{0}: {1}" -f $relativePath, $exists)) | Out-Null
         if (-not $exists) {
             $missing.Add($relativePath) | Out-Null
@@ -917,6 +925,7 @@ try {
             $opensslPreflightScript,
             "--ros-distro", $RosDistro,
             "--ros2-root", $ros2Root,
+            "--ros2cs-root", $mappedRos2csRoot,
             "--build-base", $mappedBuildBase
         )
         Invoke-RosCommand `
@@ -952,11 +961,26 @@ try {
             $buildArgs += "-console_direct"
         }
         Invoke-RosCommand -Name "r2fu standalone build" -WorkingDirectory $mappedR2fuRoot -Command $buildArgs
-        Invoke-LoggedCommand `
+        Invoke-RosCommand `
             -Name "Windows OpenSSL build cache check" `
             -WorkingDirectory $workspaceRoot `
-            -Executable (Resolve-RequiredCommand -Name "python" -Hint "Install Python or run from a terminal where Python is on PATH.") `
-            -Arguments ($opensslArgs + @("--verify-selection", $opensslSelection))
+            -Command (@("python") + $opensslArgs + @("--verify-selection", $opensslSelection))
+    } elseif ($Redeploy) {
+        $deployScript = Join-Path $mappedR2fuRoot "deploy_unity_plugins.ps1"
+        $stagedPlugins = Join-Path $mappedR2fuRoot "install\asset\Ros2ForUnity\Plugins"
+        if (-not $DryRun) {
+            Require-Path -Path $deployScript -Label "R2FU deploy script"
+            Require-Path -Path $stagedPlugins -Label "Staged Unity plugins"
+            Require-Path -Path (Join-Path $mappedRos2csInstall "standalone") -Label "Existing standalone installation"
+        }
+        Invoke-RosCommand `
+            -Name "r2fu standalone redeploy" `
+            -WorkingDirectory $mappedR2fuRoot `
+            -Command @("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $deployScript, $stagedPlugins, $mappedRos2csInstall)
+    }
+
+    if (-not $SkipAssetSanity) {
+        Invoke-AssetSanity
     }
 
     Invoke-R2fuNativePluginCompileSurface
@@ -989,14 +1013,12 @@ try {
             )
     }
 
-    if (-not $SkipAssetSanity) {
-        Invoke-AssetSanity
-    }
 }
 finally {
     $summary = [pscustomobject]@{
         runId = $runId
         dryRun = [bool]$DryRun
+        redeploy = [bool]$Redeploy
         rosDistro = $RosDistro
         workspaceRoot = $workspaceRoot
         runRoot = $buildRoot

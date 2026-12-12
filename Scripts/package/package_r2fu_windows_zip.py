@@ -361,7 +361,7 @@ def missing_required_files(asset_dir: pathlib.Path, ros_distro: str) -> list[str
     for item in required_files_for_distro(ros_distro):
         relative = pathlib.PurePosixPath(item)
         root = asset_dir.parent if relative.parts[0] == "StreamingAssets" else asset_dir
-        if not (root / relative).exists():
+        if not (root / relative).is_file():
             missing.append(item)
     return missing
 
@@ -573,6 +573,14 @@ def package_asset(
         write_zip(asset_dir, staged_zip, legal)
         with checked_zip(staged_zip) as (_, members):
             zip_entry_count = len(members)
+            if check_required:
+                required_entries = [
+                    name if name.startswith("StreamingAssets/") else f"{ASSET_ROOT}/{name}"
+                    for name in required_files_for_distro(ros_distro)
+                ]
+                missing = [name for name in required_entries if name not in members or members[name].is_dir()]
+                if missing:
+                    raise RuntimeError(f"Required files missing from the Windows ZIP: {', '.join(missing)}")
         digest = sha256_file(staged_zip)
         (staging / sha256_path.name).write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
         write_manifest(

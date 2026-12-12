@@ -122,33 +122,34 @@ logs and validation reports remain under its compact `.build\m` run root. Use
 
 ## Release Publishing
 
-Use the publisher only after all three `--release-tag` rebuilds have passed and
-the R2FU tag already exists on GitHub. The build attestation binds the
-repository, tag, both source commits and SHA-256 digests of all nine release
-assets. Generate and sign it on the trusted builder while its newly validated
-outputs are still in protected build storage. Use a dedicated OpenSSH signing
-key held by the builder.
+Run the publisher after validation passes and the R2FU tag exists on GitHub.
+For a four-ZIP release, build the Jazzy Ubuntu WSL2 archive with the same
+`--release-tag` passed to the three Windows rebuilds. Store each ZIP and its
+sidecars in `<artifact-root>/<distro>/<platform>`. Use the same artifact root
+and lane selection when writing, verifying, and publishing the attestation.
 
-```powershell
-python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc.1 --write-attestation .\release-attestation.json
-ssh-keygen -Y sign -f C:\protected\release-builder-key -n ros2unity-release .\release-attestation.json
-```
-
-On the publisher, provision an OpenSSH allowed-signers file through a trusted
-channel. Put the approved public key on a line beginning with
-`r2fu-release-builder` and keep the file outside the staging tree in a location
-writable only by release administrators. Pass the attestation alongside its
-detached `.sig` file.
+Follow the [OpenSSH guide](../OpenSSH/README.md) to configure the local signer.
+On the trusted builder, generate and sign the attestation while the validated
+outputs are in protected storage.
 
 ```powershell
 $releaseArgs = @(
-    "--release-tag", "v1.0.0-rc.1",
-    "--attestation", ".\release-attestation.json",
-    "--allowed-signers", "C:\protected\allowed_signers"
+    "--release-tag", "v1.1.0",
+    "--include-jazzy-wsl2",
+    "--artifact-root", ".\artifacts\ros2-for-unity\v1.1.0"
 )
-python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --dry-run
-python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --write-attestation .\OpenSSH\release-attestation.json
+pwsh -NoProfile -File .\Scripts\release\Initialize-R2fuReleaseSigner.ps1 -Attestation .\OpenSSH\release-attestation.json
+$trustArgs = @(
+    "--attestation", ".\OpenSSH\release-attestation.json",
+    "--allowed-signers", ".\OpenSSH\allowed_signers"
+)
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs @trustArgs --dry-run
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs @trustArgs
 ```
+
+Provision the allowed-signers file separately when using a different publisher.
+Keep it outside the staging tree in a location writable by release administrators.
 
 The publisher copies the assets into a temporary directory in its private
 home and verifies every digest, embedded metadata and source identity.

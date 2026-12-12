@@ -56,9 +56,11 @@ def write_release_artifact(
     release_tag: str,
     ros2cs_sha: str,
     ros2_for_unity_sha: str,
+    platform: str = "windows_x86_64",
 ) -> None:
-    artifact_name = f"Ros2ForUnity_{ros_distro}_standalone_windows_x86_64.zip"
-    output_dir = artifact_root / ros_distro / "windows_x86_64"
+    native_dir = "Linux" if platform == "ubuntu_wsl2_x86_64" else "Windows"
+    artifact_name = f"Ros2ForUnity_{ros_distro}_standalone_{platform}.zip"
+    output_dir = artifact_root / ros_distro / platform
     output_dir.mkdir(parents=True, exist_ok=True)
     zip_path = output_dir / artifact_name
     r2fu_metadata = write_metadata("ros2_for_unity", ros_distro, ros2_for_unity_sha, release_tag)
@@ -67,7 +69,7 @@ def write_release_artifact(
         archive.writestr("Ros2ForUnity/metadata_ros2_for_unity.xml", r2fu_metadata)
         archive.writestr("Ros2ForUnity/metadata_ros2cs.xml", ros2cs_metadata)
         archive.writestr("Ros2ForUnity/Plugins/metadata_ros2cs.xml", ros2cs_metadata)
-        archive.writestr("Ros2ForUnity/Plugins/Windows/x86_64/metadata_ros2cs.xml", ros2cs_metadata)
+        archive.writestr(f"Ros2ForUnity/Plugins/{native_dir}/x86_64/metadata_ros2cs.xml", ros2cs_metadata)
         archive.writestr("Ros2ForUnity/Plugins/ros2cs_common.dll", b"ros2cs-common-assembly")
         for legal_path in module.REQUIRED_LEGAL_FILES:
             archive.writestr(legal_path, "text of " + legal_path)
@@ -80,6 +82,7 @@ def write_release_artifact(
     manifest = {
         "artifactName": artifact_name,
         "rosDistro": ros_distro,
+        "platform": platform,
         "sha256": digest,
         "runtimeBinaryHashes": {
             "Plugins/ros2cs_common.dll": module.hashlib.sha256(b"ros2cs-common-assembly").hexdigest(),
@@ -96,7 +99,7 @@ def write_release_artifact(
                 "ros2csMetadataPaths": [
                     "metadata_ros2cs.xml",
                     "Plugins/metadata_ros2cs.xml",
-                    "Plugins/Windows/x86_64/metadata_ros2cs.xml",
+                    f"Plugins/{native_dir}/x86_64/metadata_ros2cs.xml",
                 ],
             },
         },
@@ -468,6 +471,41 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 3)
             self.assertEqual(sum(path.endswith(".manifest.json") for path in command), 3)
             self.assertEqual("--prerelease" in command, module.is_prerelease_tag(self.release_tag))
+
+    def test_wsl2_attestation_and_upload_include_twelve_assets(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            artifact_root = root / "assets"
+            source = {"ros2cs_sha": "a" * 40, "ros2_for_unity_sha": "b" * 40}
+            for ros_distro in ("humble", "jazzy", "lyrical"):
+                write_release_artifact(
+                    module, artifact_root, ros_distro=ros_distro, release_tag=self.release_tag, **source
+                )
+            write_release_artifact(
+                module, artifact_root, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
+                release_tag=self.release_tag, **source,
+            )
+            attestation_path = root / "attestation.json"
+            self.assertEqual(module.main([
+                "--include-jazzy-wsl2", "--release-tag", self.release_tag,
+                "--artifact-root", str(artifact_root), "--write-attestation", str(attestation_path),
+            ]), 0)
+            digests = json.loads(attestation_path.read_text(encoding="utf-8"))["assets"]
+            all_paths = [path for path in artifact_root.glob("*/*/*") if path.is_file()]
+            self.assertEqual(len(digests), 12)
+            self.assertEqual(digests, {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in all_paths})
+
+            lanes = (*module.WINDOWS_LANES, module.WSL2_LANE)
+            artifacts = module.validate_release_artifacts(artifact_root, self.release_tag, lanes)
+            command = module.release_command(repo=module.DEFAULT_REPOSITORY, release_tag=self.release_tag, artifacts=artifacts)
+            self.assertCountEqual(command[-12:], list(map(str, all_paths)))
+            write_release_artifact(
+                module, artifact_root, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
+                release_tag=self.release_tag, ros2cs_sha="c" * 40, ros2_for_unity_sha="b" * 40,
+            )
+            with self.assertRaisesRegex(RuntimeError, "different ros2cs source SHAs"):
+                module.validate_release_artifacts(artifact_root, self.release_tag, lanes)
 
     def test_suffixed_tags_are_prereleases(self):
         module = load_module()
