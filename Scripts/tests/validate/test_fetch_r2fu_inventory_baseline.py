@@ -45,7 +45,10 @@ class FetchBaselineTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.temp.name)
         self.config = config(hashlib.sha256(GOOD).hexdigest())
-        self.target = MODULE.baseline_path(self.config, self.root, "jazzy")
+        self.target = (
+            self.root / "artifacts/baseline/jazzy/windows_x86_64"
+            / "Ros2ForUnity_jazzy_standalone_windows_x86_64.zip"
+        )
 
     def tearDown(self):
         self.temp.cleanup()

@@ -45,7 +45,7 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def baseline_path(config: dict, root: pathlib.Path, ros_distro: str) -> pathlib.Path:
-    return root / pathlib.PurePosixPath(config["localDir"]) / ros_distro / zip_name(ros_distro)
+    return root / pathlib.PurePosixPath(config["localDir"]) / ros_distro / "windows_x86_64" / zip_name(ros_distro)
 
 
 def fetch(config: dict, root: pathlib.Path, ros_distro: str) -> str:
