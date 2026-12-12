@@ -9,11 +9,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repoRoot = (Resolve-Path -LiteralPath $WorkspaceRoot).Path
-$gitRoot = git -C $repoRoot rev-parse --show-toplevel
-if ($LASTEXITCODE -ne 0 -or -not $gitRoot -or $gitRoot.Replace('/', '\') -ne $repoRoot) {
+$workspacePath = (Resolve-Path -LiteralPath $WorkspaceRoot).Path
+$gitLocation = @(git -C $workspacePath rev-parse --is-inside-work-tree --show-prefix --show-toplevel)
+if ($LASTEXITCODE -ne 0 -or $gitLocation.Count -ne 3 -or $gitLocation[0] -ne 'true' -or $gitLocation[1]) {
     throw "Use the release repository root as WorkspaceRoot."
 }
+$repoRoot = (Resolve-Path -LiteralPath $gitLocation[2]).Path
 $directory = Join-Path $repoRoot 'OpenSSH'
 $key = Join-Path $directory 'release-builder-key'
 $public = "$key.pub"

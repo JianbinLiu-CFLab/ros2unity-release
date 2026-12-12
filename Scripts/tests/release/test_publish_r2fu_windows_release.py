@@ -374,11 +374,18 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
                 "& $Signer -WorkspaceRoot $Workspace -Attestation $Attestation\n",
                 encoding="utf-8",
             )
-            command = [
+            launcher_args = [
                 "pwsh", "-NoProfile", "-NonInteractive", "-File", str(launcher),
-                str(SCRIPT_PATH.with_name("Initialize-R2fuReleaseSigner.ps1")), str(workspace), str(attestation),
+                str(SCRIPT_PATH.with_name("Initialize-R2fuReleaseSigner.ps1")),
             ]
             capture = dict(capture_output=True, encoding="utf-8", errors="replace", timeout=45)
+            nested = workspace / "nested"
+            nested.mkdir()
+            rejected = subprocess.run([*launcher_args, str(nested), str(attestation)], **capture)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Use the release repository root as WorkspaceRoot", rejected.stderr)
+
+            command = [*launcher_args, str(workspace), str(attestation)]
             rejected = subprocess.run(command, **capture)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("OpenSSH/release-builder-key must be ignored by Git", rejected.stderr)
