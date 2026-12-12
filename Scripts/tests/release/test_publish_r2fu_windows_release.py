@@ -73,6 +73,10 @@ def write_release_artifact(
         archive.writestr("Ros2ForUnity/Plugins/ros2cs_common.dll", b"ros2cs-common-assembly")
         for legal_path in module.REQUIRED_LEGAL_FILES:
             archive.writestr(legal_path, "text of " + legal_path)
+        if native_dir == "Linux":
+            indexes = "StreamingAssets/Ros2ForUnity/share/ament_index/resource_index"
+            archive.writestr(f"{indexes}/packages/rmw_implementation", b"")
+            archive.writestr(f"{indexes}/rmw_typesupport/rmw_fastrtps_cpp", b"fastrtps")
 
     digest = module.sha256_file(zip_path)
     (output_dir / artifact_name.replace(".zip", ".sha256.txt")).write_text(
@@ -529,6 +533,24 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 3)
             self.assertEqual(sum(path.endswith(".manifest.json") for path in command), 3)
             self.assertEqual("--prerelease" in command, module.is_prerelease_tag(self.release_tag))
+
+    def test_wsl2_release_rejects_missing_streaming_assets_despite_matching_hashes(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            platform = "ubuntu_wsl2_x86_64"
+            write_release_artifact(
+                module, artifact_root, ros_distro="jazzy", platform=platform,
+                release_tag=self.release_tag, ros2cs_sha=self.ros2cs_sha,
+                ros2_for_unity_sha=self.ros2_for_unity_sha,
+            )
+            zip_path, _, _ = module.artifact_paths(artifact_root, "jazzy", platform)
+            rewrite_archive(zip_path, lambda entries: [
+                (name, data) for name, data in entries if not name.startswith("StreamingAssets/")
+            ])
+
+            with self.assertRaisesRegex(RuntimeError, "StreamingAssets resource index"):
+                module.validate_release_artifact(artifact_root, "jazzy", self.release_tag, platform=platform)
 
     def test_wsl2_attestation_and_upload_include_twelve_assets(self):
         module = load_module()

@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from r2fu_zip import ASSET_ROOT, checked_zip
+from r2fu_zip import ASSET_ROOT, STREAMING_ASSET_INDEXES, checked_zip
 
 if os.name == "nt":
     import ctypes
@@ -75,8 +75,7 @@ COMMON_REQUIRED_FILES = [
     "Plugins/Windows/x86_64/spdlog.dll",
     "Plugins/Windows/x86_64/share/ament_index/resource_index/packages/rmw_implementation",
     "Plugins/Windows/x86_64/share/ament_index/resource_index/rmw_typesupport/rmw_fastrtps_cpp",
-    "StreamingAssets/Ros2ForUnity/share/ament_index/resource_index/packages/rmw_implementation",
-    "StreamingAssets/Ros2ForUnity/share/ament_index/resource_index/rmw_typesupport/rmw_fastrtps_cpp",
+    *STREAMING_ASSET_INDEXES,
 ]
 
 # Managed ros2cs assemblies are copied into the Unity asset tree. Record the common

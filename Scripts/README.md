@@ -275,6 +275,10 @@ $releaseRoot = ".\artifacts\ros2-for-unity\v1.1.0"
 python .\Scripts\rebuild\rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py --distro Ubuntu --release-tag v1.1.0 --r2fu-root .\src\ros2-for-unity --ros2cs-root .\src\ros2cs --workspace-name r2fu-v1.1.0-jazzy --output-dir "$releaseRoot\jazzy\ubuntu_wsl2_x86_64"
 ```
 
+The Ubuntu ZIP contains sibling `Ros2ForUnity` and `StreamingAssets` directories.
+The build and release publisher check the required ament resource indexes
+under `StreamingAssets`.
+
 Keep `ubuntu_wsl2_x86_64` in the artifact path/name for this script. It means
 the Linux asset was built and closure-checked in WSL2; it does not claim native
 Ubuntu runtime networking, DDS discovery, Foxglove connectivity, or product

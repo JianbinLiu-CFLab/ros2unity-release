@@ -26,7 +26,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from r2fu_zip import MAX_ARCHIVE_BYTES, checked_zip, file_blocks, member_blocks, read_metadata
+from r2fu_zip import (
+    MAX_ARCHIVE_BYTES, checked_zip, file_blocks, member_blocks, read_metadata, require_streaming_asset_indexes,
+)
 
 
 DEFAULT_REPOSITORY = "JianbinLiu-CFLab/ros2-for-unity"
@@ -317,6 +319,8 @@ def validate_release_artifact(
 
     try:
         with checked_zip(zip_path) as (archive, members):
+            if platform == WSL2_PLATFORM:
+                require_streaming_asset_indexes(members)
             validate_archive_metadata(
                 archive, members,
                 ros_distro=ros_distro,

@@ -16,9 +16,11 @@ import sys
 import time
 import zipfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "release"))
 import publish_r2fu_windows_release as publisher
+from r2fu_zip import STREAMING_ASSET_INDEXES, require_streaming_asset_indexes
 from rebuild_r2fu_windows_zip import validate_release_source_identity
 
 
@@ -159,14 +161,20 @@ def write_lf_script(path: pathlib.Path, content: str) -> None:
 
 # Copies the licence files into the staged asset and zips it. Needs R2FU_WORK and ZIP_PATH; PYTHON3 only
 # matters when `zip` is missing. Kept separate so tests can run it on a fixture tree.
-PACKAGE_ZIP_SHELL = """cd "$R2FU_WORK/install/asset"
+PACKAGE_ZIP_SHELL = f"""cd "$R2FU_WORK/install/asset" || exit 3
+for resource_index in {" ".join(shlex.quote(name) for name in STREAMING_ASSET_INDEXES)}; do
+  if [ ! -f "$resource_index" ]; then
+    echo "Missing StreamingAssets resource index: $resource_index" >&2
+    exit 3
+  fi
+done
 # The licence, the notice and the third-party notices go into the package, as in create_unity_package.
 cp "$R2FU_WORK/LICENSE.AL2" "$R2FU_WORK/NOTICE" "$R2FU_WORK/THIRD_PARTY_NOTICES.md" Ros2ForUnity/ || exit 3
 echo "==> package artifact: $ZIP_PATH"
 if command -v zip >/dev/null 2>&1; then
-  zip -q -r "$ZIP_PATH" Ros2ForUnity
+  zip -q -r "$ZIP_PATH" Ros2ForUnity StreamingAssets
 else
-  "${PYTHON3:-python3}" -m zipfile -c "$ZIP_PATH" Ros2ForUnity
+  "${{PYTHON3:-python3}}" -m zipfile -c "$ZIP_PATH" Ros2ForUnity StreamingAssets
 fi
 """
 
@@ -434,6 +442,7 @@ def write_manifest(
     if release_provenance is not None:
         hashes = publisher.require_runtime_binary_hashes(wsl_summary, "WSL build summary")
         with publisher.checked_zip(zip_path) as (archive, members):
+            require_streaming_asset_indexes(members)
             publisher.validate_archive_metadata(
                 archive, members,
                 ros_distro=DEFAULT_ROS_DISTRO,
