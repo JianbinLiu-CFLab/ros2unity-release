@@ -31,13 +31,13 @@ By default, Install also disables existing Unity Editor Block rules because Wind
 block rules can override allow rules.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\Scripts\firewall\Set-UnityFirewallRules.ps1 -Mode Install
+.\Set-UnityFirewallRules.ps1 -Mode Install
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\Scripts\firewall\Set-UnityFirewallRules.ps1 -Mode Status
+.\Set-UnityFirewallRules.ps1 -Mode Status
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\Scripts\firewall\Set-UnityFirewallRules.ps1 -Mode Remove
+.\Set-UnityFirewallRules.ps1 -Mode Remove
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true)]
@@ -60,38 +60,8 @@ Set-StrictMode -Version Latest
 
 function Test-IsAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-}
-
-function Invoke-SelfElevated {
-    $scriptPath = $PSCommandPath
-    if ([string]::IsNullOrWhiteSpace($scriptPath)) {
-        throw "Cannot restart elevated because the script path is unavailable."
-    }
-
-    $argumentList = @(
-        "-NoProfile",
-        "-ExecutionPolicy", "Bypass",
-        "-File", "`"$scriptPath`"",
-        "-Mode", $Mode,
-        "-RulePrefix", "`"$RulePrefix`""
-    )
-    if (-not [string]::IsNullOrWhiteSpace($UnityPath)) {
-        $argumentList += @("-UnityPath", "`"$UnityPath`"")
-    }
-    foreach ($profileName in $Profile) {
-        $argumentList += @("-Profile", $profileName)
-    }
-    if ($KeepExistingBlockRules) {
-        $argumentList += "-KeepExistingBlockRules"
-    }
-    if ($WhatIfPreference) {
-        $argumentList += "-WhatIf"
-    }
-
-    Write-Host "Restarting elevated PowerShell for firewall $Mode..." -ForegroundColor Yellow
-    Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList $argumentList
 }
 
 function Resolve-UnityPath {
@@ -173,8 +143,8 @@ function Test-LooksLikeUnityEditorProgram {
 function Get-UnityFirewallRuleInfo {
     param([string]$ResolvedUnityPath)
 
-    foreach ($rule in (Get-NetFirewallRule -ErrorAction Stop)) {
-        $app = $rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
+    foreach ($rule in (NetSecurity\Get-NetFirewallRule -ErrorAction Stop)) {
+        $app = $rule | NetSecurity\Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
         if ($null -eq $app -or [string]::IsNullOrEmpty($app.Program)) {
             continue
         }
@@ -199,29 +169,6 @@ function Get-UnityFirewallRuleInfo {
     }
 }
 
-function Invoke-LoggedNativeCommand {
-    param(
-        [string]$FilePath,
-        [string[]]$Arguments
-    )
-
-    Write-Host ">> $FilePath $($Arguments -join ' ')" -ForegroundColor DarkGray
-    & $FilePath @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "$FilePath failed with exit code $LASTEXITCODE"
-    }
-}
-
-function ConvertTo-NetshProfile {
-    param([string[]]$Profiles)
-
-    if ($Profiles -contains "Any") {
-        return "any"
-    }
-
-    return (($Profiles | ForEach-Object { $_.ToLowerInvariant() }) -join ",")
-}
-
 function Get-UnityEditorBlockRuleCandidates {
     param([string]$ResolvedUnityPath)
 
@@ -229,14 +176,14 @@ function Get-UnityEditorBlockRuleCandidates {
     $patterns = @("*Unity*Editor*", "*Unity*")
     foreach ($pattern in $patterns) {
         Write-Host "Scanning enabled Block rules with display-name pattern '$pattern'..." -ForegroundColor DarkGray
-        $rules += @(Get-NetFirewallRule -DisplayName $pattern -ErrorAction SilentlyContinue |
+        $rules += @(NetSecurity\Get-NetFirewallRule -DisplayName $pattern -ErrorAction SilentlyContinue |
             Where-Object { $_.Action -eq "Block" -and $_.Enabled -eq "True" })
     }
 
     $rules |
         Sort-Object Name -Unique |
         Where-Object {
-            $app = $_ | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
+            $app = $_ | NetSecurity\Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
             if ($null -eq $app -or [string]::IsNullOrEmpty($app.Program)) {
                 return $false
             }
@@ -251,7 +198,7 @@ function Remove-R2FURules {
 
     foreach ($displayName in @("$Prefix Inbound Allow", "$Prefix Outbound Allow")) {
         Write-Host "Checking existing R2FU rule: $displayName" -ForegroundColor DarkGray
-        $existing = @(Get-NetFirewallRule -DisplayName $displayName -ErrorAction SilentlyContinue)
+        $existing = @(NetSecurity\Get-NetFirewallRule -DisplayName ([WildcardPattern]::Escape($displayName)) -ErrorAction SilentlyContinue)
         if ($existing.Count -eq 0) {
             Write-Host "  not present" -ForegroundColor DarkGray
             continue
@@ -260,7 +207,7 @@ function Remove-R2FURules {
         foreach ($rule in $existing) {
             if ($PSCmdlet.ShouldProcess($rule.DisplayName, "Remove firewall rule")) {
                 Write-Host "Removing existing rule: $($rule.DisplayName)" -ForegroundColor DarkGray
-                Remove-NetFirewallRule -Name $rule.Name | Out-Null
+                NetSecurity\Remove-NetFirewallRule -InputObject $rule | Out-Null
             }
         }
     }
@@ -274,7 +221,7 @@ function Disable-UnityBlockRules {
     foreach ($entry in $blockRules) {
         if ($PSCmdlet.ShouldProcess($entry.DisplayName, "Disable existing Unity Editor Block rule")) {
             Write-Host "Disabling Block rule: $($entry.DisplayName)" -ForegroundColor Yellow
-            Disable-NetFirewallRule -Name $entry.Name | Out-Null
+            NetSecurity\Disable-NetFirewallRule -InputObject $entry | Out-Null
         }
     }
 
@@ -290,39 +237,30 @@ function Install-R2FURules {
 
     Remove-R2FURules -Prefix $Prefix
 
-    $netshProfile = ConvertTo-NetshProfile -Profiles $Profiles
-
-    if ($PSCmdlet.ShouldProcess("$Prefix Inbound Allow", "Create firewall rule")) {
-        Invoke-LoggedNativeCommand -FilePath "netsh.exe" -Arguments @(
-            "advfirewall", "firewall", "add", "rule",
-            "name=$Prefix Inbound Allow",
-            "dir=in",
-            "action=allow",
-            "program=$ResolvedUnityPath",
-            "enable=yes",
-            "profile=$netshProfile"
-        )
+    $settings = @{
+        Action = "Allow"
+        Program = $ResolvedUnityPath
+        Enabled = "True"
+        Profile = "Any"
     }
-
-    if ($PSCmdlet.ShouldProcess("$Prefix Outbound Allow", "Create firewall rule")) {
-        Invoke-LoggedNativeCommand -FilePath "netsh.exe" -Arguments @(
-            "advfirewall", "firewall", "add", "rule",
-            "name=$Prefix Outbound Allow",
-            "dir=out",
-            "action=allow",
-            "program=$ResolvedUnityPath",
-            "enable=yes",
-            "profile=$netshProfile"
-        )
+    if ($Profiles -notcontains "Any") {
+        $settings.Profile = $Profiles -join ","
+    }
+    foreach ($direction in @("Inbound", "Outbound")) {
+        $displayName = "$Prefix $direction Allow"
+        if ($PSCmdlet.ShouldProcess($displayName, "Create firewall rule")) {
+            NetSecurity\New-NetFirewallRule -DisplayName $displayName -Direction $direction @settings | Out-Null
+        }
     }
 }
-
-$resolvedUnityPath = Resolve-UnityPath -Path $UnityPath
 
 if ($Mode -ne "Status" -and -not (Test-IsAdministrator)) {
-    Invoke-SelfElevated
-    return
+    throw "Start Windows PowerShell as administrator and run a trusted copy of this script for $Mode."
 }
+
+$netSecurity = [IO.Path]::Combine([Environment]::SystemDirectory, "WindowsPowerShell\v1.0\Modules\NetSecurity\NetSecurity.psd1")
+Import-Module -Name $netSecurity -ErrorAction Stop
+$resolvedUnityPath = Resolve-UnityPath -Path $UnityPath
 
 switch ($Mode) {
     "Install" {
@@ -373,7 +311,7 @@ switch ($Mode) {
         Write-Host "R2FU allow rules:" -ForegroundColor Cyan
         $r2fuRules = @()
         foreach ($displayName in @("$RulePrefix Inbound Allow", "$RulePrefix Outbound Allow")) {
-            $r2fuRules += @(Get-NetFirewallRule -DisplayName $displayName -ErrorAction SilentlyContinue)
+            $r2fuRules += @(NetSecurity\Get-NetFirewallRule -DisplayName ([WildcardPattern]::Escape($displayName)) -ErrorAction SilentlyContinue)
         }
         if ($r2fuRules.Count -eq 0) {
             Write-Host "  none" -ForegroundColor Yellow

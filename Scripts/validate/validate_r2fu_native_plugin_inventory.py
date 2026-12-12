@@ -14,7 +14,12 @@ import hashlib
 import json
 import os
 import pathlib
+import sys
+import tempfile
 import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from r2fu_zip import checked_zip, file_blocks
 
 
 NATIVE_ROOT = "Plugins/Windows/x86_64/"
@@ -35,14 +40,6 @@ def normalize_relative(path: str) -> str:
     return path.replace("\\", "/").lstrip("/")
 
 
-def sha256_file(path: pathlib.Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def inventory_from_asset(asset_dir: pathlib.Path) -> dict[str, str]:
     root = asset_dir / pathlib.PurePosixPath(NATIVE_ROOT)
     if not root.is_dir():
@@ -55,21 +52,21 @@ def inventory_from_asset(asset_dir: pathlib.Path) -> dict[str, str]:
     return inventory
 
 
-def inventory_from_zip(zip_path: pathlib.Path) -> dict[str, str]:
+def inventory_from_zip(zip_path: pathlib.Path, *, source_path: pathlib.Path | None = None) -> dict[str, str]:
     prefix = "Ros2ForUnity/" + NATIVE_ROOT
+    source = source_path or zip_path
     inventory = {}
     try:
-        with zipfile.ZipFile(zip_path) as archive:
-            for entry in archive.namelist():
-                normalized = normalize_relative(entry)
-                if not normalized.startswith(prefix) or not normalized.lower().endswith(".dll"):
+        with checked_zip(zip_path) as (_, members):
+            for name, entry in members.items():
+                if entry.is_dir() or not name.startswith(prefix) or not name.lower().endswith(".dll"):
                     continue
-                relative = normalized[len("Ros2ForUnity/") :]
+                relative = name[len("Ros2ForUnity/") :]
                 inventory[relative.lower()] = relative
     except (OSError, zipfile.BadZipFile) as error:
-        raise InventoryError(f"Cannot read expected ZIP '{zip_path}': {error}") from error
+        raise InventoryError(f"Cannot read expected ZIP '{source}': {error}") from error
     if not inventory:
-        raise InventoryError(f"Expected ZIP has no native Windows DLL inventory: {zip_path}")
+        raise InventoryError(f"Expected ZIP has no native Windows DLL inventory: {source}")
     return inventory
 
 
@@ -107,32 +104,46 @@ def validate_inventory(
 ) -> dict[str, object]:
     if ros_distro not in FORBIDDEN_PREFIXES:
         raise InventoryError(f"Unsupported ROS distro: {ros_distro}")
-    expected = inventory_from_zip(expected_zip)
+    expected_sha256 = expected_sha256.lower()
+    report: dict[str, object] = {
+        "rosDistro": ros_distro,
+        "expectedZip": str(expected_zip),
+        "assetDir": str(asset_dir),
+        "expectedZipSha256": expected_sha256,
+        "effectivePath": os.environ.get("PATH", ""),
+    }
+    try:
+        with tempfile.TemporaryDirectory(dir=pathlib.Path.home(), prefix=".r2fu-inventory-") as directory:
+            snapshot = pathlib.Path(directory) / "baseline.zip"
+            digest = hashlib.sha256()
+            with snapshot.open("xb") as output:
+                for block in file_blocks(expected_zip):
+                    digest.update(block)
+                    output.write(block)
+            actual_sha256 = digest.hexdigest()
+            report["actualZipSha256"] = actual_sha256
+            if actual_sha256 != expected_sha256:
+                message = f"Expected ZIP SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}"
+                raise InventoryError(message, {**report, "error": message})
+            expected = inventory_from_zip(snapshot, source_path=expected_zip)
+    except InventoryError:
+        raise
+    except (OSError, RuntimeError) as error:
+        raise InventoryError(f"Cannot snapshot expected ZIP '{expected_zip}': {error}") from error
+
     actual = inventory_from_asset(asset_dir)
     missing = sorted(expected_key for expected_key in expected if expected_key not in actual)
     unexpected = sorted(actual_key for actual_key in actual if actual_key not in expected)
     forbidden = forbidden_entries(actual, ros_distro)
     baseline_forbidden = forbidden_entries(expected, ros_distro)
-    actual_sha256 = sha256_file(expected_zip)
-    report = {
-        "rosDistro": ros_distro,
-        "expectedZip": str(expected_zip),
-        "assetDir": str(asset_dir),
+    report.update({
         "expectedNativeDllCount": len(expected),
         "actualNativeDllCount": len(actual),
-        "expectedZipSha256": expected_sha256.lower(),
-        "actualZipSha256": actual_sha256,
         "missing": [expected[key] for key in missing],
         "unexpected": [actual[key] for key in unexpected],
         "forbidden": forbidden,
         "baselineForbidden": baseline_forbidden,
-        "effectivePath": os.environ.get("PATH", ""),
-    }
-    if actual_sha256.lower() != expected_sha256.lower():
-        raise InventoryError(
-            f"Expected ZIP SHA-256 mismatch: expected {expected_sha256.lower()}, got {actual_sha256}",
-            report,
-        )
+    })
     if baseline_forbidden:
         raise InventoryError(
             f"Expected ZIP contains forbidden {ros_distro} native DLLs: {', '.join(baseline_forbidden)}",

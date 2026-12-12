@@ -14,16 +14,31 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import datetime as dt
 import hashlib
 import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from r2fu_zip import ASSET_ROOT, checked_zip
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    final_path_by_handle = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    final_path_by_handle.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    final_path_by_handle.restype = wintypes.DWORD
 
 
 DEFAULT_ARTIFACT_BASENAME = "Ros2ForUnity_jazzy_standalone_windows_x86_64"
@@ -168,21 +183,92 @@ def git_info(repo: pathlib.Path) -> dict[str, str | None]:
 
 
 def iter_package_files(asset_dir: pathlib.Path) -> list[pathlib.Path]:
-    roots = [asset_dir]
+    files = iter_asset_files(asset_dir)
     streaming_assets = asset_dir.parent / "StreamingAssets"
-    if streaming_assets.is_dir():
-        roots.append(streaming_assets)
-    return sorted(path for root in roots for path in root.rglob("*") if path.is_file())
+    try:
+        streaming_assets.lstat()
+    except FileNotFoundError:
+        return files
+    return files + iter_asset_files(streaming_assets)
 
 
 def iter_asset_files(asset_dir: pathlib.Path) -> list[pathlib.Path]:
-    return sorted(path for path in asset_dir.rglob("*") if path.is_file())
+    files = []
+    directories = [asset_dir]
+    while directories:
+        directory = directories.pop()
+        if not stat.S_ISDIR(package_entry_status(directory).st_mode):
+            raise RuntimeError(f"Expected a package directory: {directory}")
+        for entry in directory.iterdir():
+            mode = package_entry_status(entry).st_mode
+            if stat.S_ISDIR(mode):
+                directories.append(entry)
+            else:
+                files.append(entry)
+    return sorted(files)
+
+
+def package_entry_status(path: pathlib.Path) -> os.stat_result:
+    status = path.lstat()
+    attributes = getattr(status, "st_file_attributes", 0)
+    if stat.S_ISLNK(status.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise RuntimeError(f"Linked package entry: {path}")
+    if stat.S_ISREG(status.st_mode):
+        if status.st_nlink > 1:
+            raise RuntimeError(f"Hard-linked package entry: {path}")
+    elif not stat.S_ISDIR(status.st_mode):
+        raise RuntimeError(f"Unsupported package entry type: {path}")
+    return status
+
+
+def package_root(path: pathlib.Path) -> pathlib.Path:
+    path = pathlib.Path(os.path.abspath(path))
+    for directory in (*reversed(path.parents), path):
+        if not stat.S_ISDIR(package_entry_status(directory).st_mode):
+            raise RuntimeError(f"Expected a package directory: {directory}")
+    return path
+
+
+def windows_open_path(stream) -> pathlib.Path:
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = final_path_by_handle(msvcrt.get_osfhandle(stream.fileno()), buffer, len(buffer), 0)
+    if not 0 < length < len(buffer):
+        raise ctypes.WinError(ctypes.get_last_error())
+    name = buffer.value
+    if name.startswith("\\\\?\\UNC\\"):
+        name = "\\\\" + name[8:]
+    return pathlib.Path(name.removeprefix("\\\\?\\"))
+
+
+@contextmanager
+def open_package_file(path: pathlib.Path):
+    before = package_entry_status(path)
+    if not stat.S_ISREG(before.st_mode):
+        raise RuntimeError(f"Expected a regular package file: {path}")
+    with ExitStack() as handles:
+        if os.name == "nt":
+            stream = handles.enter_context(path.open("rb"))
+            if windows_open_path(stream) != path:
+                raise RuntimeError(f"Package file resolves to another path: {path}")
+        else:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory_fd = os.open(path.anchor, flags)
+            handles.callback(os.close, directory_fd)
+            for part in path.parts[1:-1]:
+                directory_fd = os.open(part, flags, dir_fd=directory_fd)
+                handles.callback(os.close, directory_fd)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+            stream = handles.enter_context(os.fdopen(fd, "rb"))
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            raise RuntimeError(f"Package file changed while opening it: {path}")
+        yield stream
 
 
 def relative_zip_name(asset_dir: pathlib.Path, file_path: pathlib.Path) -> str:
     if file_path == asset_dir or asset_dir in file_path.parents:
         relative = file_path.relative_to(asset_dir).as_posix()
-        return f"{asset_dir.name}/{relative}"
+        return f"{ASSET_ROOT}/{relative}"
 
     streaming_assets = asset_dir.parent / "StreamingAssets"
     relative = file_path.relative_to(streaming_assets).as_posix()
@@ -199,12 +285,13 @@ def legal_files(ros2_for_unity_root: pathlib.Path) -> list[pathlib.Path]:
 
 def write_zip(asset_dir: pathlib.Path, zip_path: pathlib.Path, legal: list[pathlib.Path] | None = None) -> int:
     """Zip the asset; each legal file goes to the asset root and replaces an asset file of the same name."""
-    legal_entries = {f"{asset_dir.name}/{path.name}": path for path in legal or []}
+    legal_entries = {f"{ASSET_ROOT}/{path.name}": path for path in legal or []}
     entries = {relative_zip_name(asset_dir, path): path for path in iter_package_files(asset_dir)}
     entries.update(legal_entries)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name in sorted(entries):
-            archive.write(entries[name], name)
+            with open_package_file(entries[name]) as source, archive.open(name, "w") as target:
+                shutil.copyfileobj(source, target)
     return len(entries)
 
 
@@ -223,7 +310,11 @@ def runtime_binary_hashes(asset_dir: pathlib.Path) -> dict[str, str]:
         file_path = asset_dir / pathlib.PurePosixPath(relative_path)
         if not file_path.is_file():
             raise RuntimeError(f"Cannot record runtime binary identity; missing '{file_path}'.")
-        hashes[relative_path] = sha256_file(file_path)
+        digest = hashlib.sha256()
+        with open_package_file(file_path) as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        hashes[relative_path] = digest.hexdigest()
     return hashes
 
 
@@ -294,7 +385,8 @@ def validate_runtime_closure(asset_dir: pathlib.Path, ros_distro: str) -> None:
 def read_metadata_identity(path: pathlib.Path) -> dict[str, str]:
     """Read the ROS distro and source identity embedded in one metadata file."""
     try:
-        root = ET.parse(path).getroot()
+        with open_package_file(path) as stream:
+            root = ET.parse(stream).getroot()
     except (OSError, ET.ParseError) as error:
         raise RuntimeError(f"Cannot parse release metadata '{path}': {error}") from error
 
@@ -321,6 +413,7 @@ def validate_release_metadata(
     ros2_for_unity_sha: str,
 ) -> dict[str, object]:
     """Fail closed unless every packaged metadata copy identifies this release."""
+    asset_dir = package_root(asset_dir)
     checks = [
         ("ros2-for-unity", ROS2_FOR_UNITY_METADATA_PATH, "ros2_for_unity", ros2_for_unity_sha),
         *[("ros2cs", path, "ros2cs", ros2cs_sha) for path in ROS2CS_METADATA_PATHS],
@@ -363,16 +456,10 @@ def validate_release_metadata(
     }
 
 
-def backup_existing_outputs(paths: list[pathlib.Path], output_dir: pathlib.Path) -> pathlib.Path | None:
-    existing = [path for path in paths if path.exists()]
-    if not existing:
-        return None
-
-    backup_dir = output_dir / f"backup_{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+def backup_existing_outputs(existing: list[pathlib.Path], backup_dir: pathlib.Path) -> None:
     backup_dir.mkdir(parents=True, exist_ok=False)
     for path in existing:
         shutil.move(str(path), str(backup_dir / path.name))
-    return backup_dir
 
 
 def write_manifest(
@@ -383,6 +470,7 @@ def write_manifest(
     artifact_name: str,
     zip_path: pathlib.Path,
     sha256: str,
+    size_bytes: int,
     zip_entry_count: int,
     ros_distro: str,
     platform: str,
@@ -407,7 +495,7 @@ def write_manifest(
         "platform": platform,
         "packageKind": PACKAGE_KIND,
         "sha256": sha256,
-        "sizeBytes": zip_path.stat().st_size,
+        "sizeBytes": size_bytes,
         "zipEntryCount": zip_entry_count,
         "assetFileCount": len(files),
         "managedPluginFileCount": count_managed_plugins(files, asset_dir),
@@ -464,10 +552,8 @@ def package_asset(
     ros2_for_unity_root: pathlib.Path | None = None,
     ros2cs_root: pathlib.Path | None = None,
 ) -> PackageResult:
-    asset_dir = asset_dir.resolve()
+    asset_dir = package_root(asset_dir)
     output_dir = output_dir.resolve()
-    if not asset_dir.is_dir():
-        raise FileNotFoundError(f"Asset directory not found: {asset_dir}")
 
     if check_required:
         validate_runtime_closure(asset_dir, ros_distro)
@@ -478,29 +564,38 @@ def package_asset(
     sha256_path = output_dir / f"{artifact_basename}.sha256.txt"
     manifest_path = output_dir / f"{artifact_basename}.manifest.json"
 
-    backup_dir = None
-    if backup_existing:
-        backup_dir = backup_existing_outputs([zip_path, sha256_path, manifest_path], output_dir)
-
-    zip_entry_count = write_zip(asset_dir, zip_path, legal)
-    digest = sha256_file(zip_path)
-    sha256_path.write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
-    write_manifest(
-        manifest_path,
-        asset_dir=asset_dir,
-        output_dir=output_dir,
-        artifact_name=zip_path.name,
-        zip_path=zip_path,
-        sha256=digest,
-        zip_entry_count=zip_entry_count,
-        ros_distro=ros_distro,
-        platform=platform,
-        backup_dir=backup_dir,
-        validation_summary_path=validation_summary_path,
-        release_provenance=release_provenance,
-        ros2_for_unity_root=ros2_for_unity_root,
-        ros2cs_root=ros2cs_root,
-    )
+    outputs = [zip_path, sha256_path, manifest_path]
+    existing = [path for path in outputs if path.exists()] if backup_existing else []
+    backup_dir = output_dir / f"backup_{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}" if existing else None
+    with tempfile.TemporaryDirectory(dir=output_dir, prefix=".r2fu-package-") as directory:
+        staging = pathlib.Path(directory)
+        staged_zip = staging / zip_path.name
+        write_zip(asset_dir, staged_zip, legal)
+        with checked_zip(staged_zip) as (_, members):
+            zip_entry_count = len(members)
+        digest = sha256_file(staged_zip)
+        (staging / sha256_path.name).write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
+        write_manifest(
+            staging / manifest_path.name,
+            asset_dir=asset_dir,
+            output_dir=output_dir,
+            artifact_name=zip_path.name,
+            zip_path=zip_path,
+            sha256=digest,
+            size_bytes=staged_zip.stat().st_size,
+            zip_entry_count=zip_entry_count,
+            ros_distro=ros_distro,
+            platform=platform,
+            backup_dir=backup_dir,
+            validation_summary_path=validation_summary_path,
+            release_provenance=release_provenance,
+            ros2_for_unity_root=ros2_for_unity_root,
+            ros2cs_root=ros2cs_root,
+        )
+        if backup_dir is not None:
+            backup_existing_outputs(existing, backup_dir)
+        for path in outputs:
+            (staging / path.name).replace(path)
     return PackageResult(zip_path, sha256_path, manifest_path, digest)
 
 

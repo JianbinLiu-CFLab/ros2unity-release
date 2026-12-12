@@ -65,7 +65,8 @@ ignored by this repository.
 7. Collect Unity evidence on the rebuilt ZIPs: R2FU `tests\UnityTestHost`
    EditMode and PlayMode, Mono/IL2CPP host Players, Windows Player smoke for all
    three distros, and Jazzy Linux Player smoke under WSL2.
-8. Run `Scripts\release\publish_r2fu_windows_release.py --release-tag <tag> --dry-run`,
-   then publish once all required validation has passed.
+8. Create and sign the build attestation on the trusted builder, then run the
+   publisher in dry-run mode with that attestation. Publish after validation
+   passes. See the release publishing commands below.
 
 See [Scripts/README.md](Scripts/README.md) for the commands.
