@@ -12,6 +12,7 @@ Modifications by Jianbin Liu:
 - Used the v1.0.0-rc.1 ZIPs as the default native plugin inventory baseline.
 - Read the baseline tag, path and SHA-256 from native_inventory_baseline.json, and kept the forbidden DLL check when the baseline ZIP is absent.
 - Moved the default baseline to the published v1.0.0-rc.2 ZIPs.
+- Moved the default baseline to the stable v1.0.0 Windows ZIPs.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -156,6 +157,7 @@ $ros2Root = Join-Path -Path $workspaceRoot -ChildPath "ros2-windows\ros2_$RosDis
 $overlayValidationScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_ros2cs_overlay.py"
 $nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\verify_r2fu_native_plugin_bootstrap.py"
 $nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_native_plugin_inventory.py"
+$opensslPreflightScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_windows_openssl.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
 $nativePluginBaseline = Get-Content -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath "native_inventory_baseline.json") -Raw | ConvertFrom-Json
 $defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("{0}\{1}\Ros2ForUnity_{1}_standalone_windows_x86_64.zip" -f $nativePluginBaseline.localDir, $RosDistro)
@@ -910,6 +912,18 @@ try {
     }
 
     if (-not $SkipBuild) {
+        $opensslSelection = Join-Path -Path $reportRoot -ChildPath "openssl-$RosDistro-$runId-$PID.json"
+        $opensslArgs = @(
+            $opensslPreflightScript,
+            "--ros-distro", $RosDistro,
+            "--ros2-root", $ros2Root,
+            "--build-base", $mappedBuildBase
+        )
+        Invoke-RosCommand `
+            -Name "Windows OpenSSL preflight" `
+            -WorkingDirectory $workspaceRoot `
+            -Command (@("python") + $opensslArgs + @("--record-selection", $opensslSelection))
+
         Invoke-RosCommand `
             -Name "ros2cs dependency import" `
             -WorkingDirectory $mappedRos2csRoot `
@@ -938,6 +952,11 @@ try {
             $buildArgs += "-console_direct"
         }
         Invoke-RosCommand -Name "r2fu standalone build" -WorkingDirectory $mappedR2fuRoot -Command $buildArgs
+        Invoke-LoggedCommand `
+            -Name "Windows OpenSSL build cache check" `
+            -WorkingDirectory $workspaceRoot `
+            -Executable (Resolve-RequiredCommand -Name "python" -Hint "Install Python or run from a terminal where Python is on PATH.") `
+            -Arguments ($opensslArgs + @("--verify-selection", $opensslSelection))
     }
 
     Invoke-R2fuNativePluginCompileSurface
