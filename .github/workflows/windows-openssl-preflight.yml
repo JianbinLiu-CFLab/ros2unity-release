@@ -24,8 +24,16 @@ jobs:
           ref: dd3a593ab10cc446bd7f567c1b724cfabdf46c53
           path: third-party/ros2-for-unity
           persist-credentials: false
+      - name: Check out the tagged ros2cs resolver fixture
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: JianbinLiu-CFLab/ros2cs
+          ref: bd2df2067df79c259111040d599d5c84f19cb7e6
+          path: third-party/ros2cs
+          persist-credentials: false
       - name: Test release scripts
         run: |
           Get-Command cmake,ninja,ssh-keygen -CommandType Application -ErrorAction Stop
-          New-Item -ItemType Directory -Force -Path 'third-party/ros2cs','ros2-windows/ros2_jazzy' | Out-Null
+          Get-Item -LiteralPath 'third-party/ros2cs/src/ros2cs/ros2cs_core/cmake/WindowsStandaloneOpenSSL.cmake' -ErrorAction Stop | Out-Null
+          New-Item -ItemType Directory -Force -Path 'ros2-windows/ros2_jazzy' | Out-Null
           python -B -m unittest discover -s Scripts/tests -t Scripts -v

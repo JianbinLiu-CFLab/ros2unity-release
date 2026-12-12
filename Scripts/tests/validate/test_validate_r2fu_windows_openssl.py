@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import shutil
@@ -8,6 +9,8 @@ import unittest
 
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "validate" / "validate_r2fu_windows_openssl.py"
+ROS2CS_ROOT = SCRIPT.parents[2] / "third-party" / "ros2cs"
+ROS2CS_RESOLVER = ROS2CS_ROOT / "src/ros2cs/ros2cs_core/cmake/WindowsStandaloneOpenSSL.cmake"
 
 
 @unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja"), "CMake and Ninja are required")
@@ -29,6 +32,7 @@ class WindowsOpenSSLPreflightTest(unittest.TestCase):
     def run_preflight(self, distro, *search_paths, arguments=()):
         tool_paths = [pathlib.Path(shutil.which(tool)).parent for tool in ("cmake", "ninja")]
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith("CMAKE_")}
+        env.pop("PIXI_ENVIRONMENT_NAME", None)
         env["CMAKE_PREFIX_PATH"] = str(self.ros_root)
         env["PATH"] = os.pathsep.join(map(str, [*search_paths, *tool_paths]))
         return subprocess.run(
@@ -41,6 +45,13 @@ class WindowsOpenSSLPreflightTest(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
+        )
+
+    def run_ros2cs_preflight(self, distro, *search_paths, arguments=()):
+        if not ROS2CS_RESOLVER.is_file():
+            self.skipTest("ros2cs Windows OpenSSL resolver is unavailable")
+        return self.run_preflight(
+            distro, *search_paths, arguments=("--ros2cs-root", str(ROS2CS_ROOT), *arguments)
         )
 
     def test_accepts_supported_ros_openssl_pairs(self):
@@ -125,6 +136,51 @@ class WindowsOpenSSLPreflightTest(unittest.TestCase):
         completed = self.verify_jazzy_selection()
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         self.assertIn("openssl_crypto_PATH=(not found)", completed.stderr)
+
+    def test_ros2cs_resolver_records_the_trusted_pair(self):
+        ssl_name, crypto_name = "libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll"
+        ros_bin = self.make_libraries(self.ros_root / "bin", ssl_name, crypto_name)
+        foreign_bin = self.make_libraries(self.root / "poppler", "libcrypto-3-x64.dll")
+        completed = self.run_ros2cs_preflight(
+            "humble", foreign_bin, ros_bin, arguments=("--record-selection", str(self.selection))
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("ros2cs OpenSSL resolver:", completed.stdout)
+        self.assertEqual(
+            json.loads(self.selection.read_text(encoding="utf-8")),
+            {
+                "openssl_ssl_PATH": str((ros_bin / ssl_name).resolve()),
+                "openssl_crypto_PATH": str((ros_bin / crypto_name).resolve()),
+            },
+        )
+
+    def test_ros2cs_resolver_rejects_a_split_pair(self):
+        ros_bin = self.make_libraries(self.ros_root / "bin", "libssl-3-x64.dll")
+        foreign_bin = self.make_libraries(self.root / "foreign", "libcrypto-3-x64.dll")
+        completed = self.run_ros2cs_preflight(
+            "jazzy", ros_bin, foreign_bin, arguments=("--record-selection", str(self.selection))
+        )
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("ros2cs OpenSSL resolver:", completed.stdout)
+        self.assertIn("Incomplete pair", completed.stderr)
+        self.assertFalse(self.selection.exists())
+
+    def test_ros2cs_resolver_detects_selection_changes_after_build(self):
+        ssl_name, crypto_name = "libssl-3-x64.dll", "libcrypto-3-x64.dll"
+        pixi_bin = self.make_libraries(self.ros_root / ".pixi/envs/default/Library/bin", ssl_name, crypto_name)
+        recorded = self.run_ros2cs_preflight("jazzy", arguments=("--record-selection", str(self.selection)))
+        self.assertEqual(recorded.returncode, 0, recorded.stdout + recorded.stderr)
+        self.write_build_cache(ssl=pixi_bin / ssl_name, crypto=pixi_bin / crypto_name)
+
+        verify_arguments = ("--verify-selection", str(self.selection))
+        unchanged = self.run_ros2cs_preflight("jazzy", arguments=verify_arguments)
+        self.assertEqual(unchanged.returncode, 0, unchanged.stdout + unchanged.stderr)
+
+        ros_bin = self.make_libraries(self.ros_root / "bin", ssl_name, crypto_name)
+        changed = self.run_ros2cs_preflight("jazzy", arguments=verify_arguments)
+        self.assertEqual(changed.returncode, 1, changed.stdout + changed.stderr)
+        self.assertIn("ros2cs OpenSSL selection changed during the build", changed.stderr)
+        self.assertIn((ros_bin / ssl_name).resolve().as_posix(), changed.stderr)
 
 
 if __name__ == "__main__":
