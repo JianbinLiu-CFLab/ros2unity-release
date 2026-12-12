@@ -48,6 +48,34 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
         self.assertNotIn("New-OwnedJunctionPath", validation_text)
         self.assertNotIn("CMAKE_OBJECT_PATH_MAX", validation_text)
 
+    def test_required_inventory_uses_the_windows_platform_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = pathlib.Path(directory)
+            validator = workspace / "Scripts/validate" / VALIDATION_SCRIPT.name
+            validator.parent.mkdir(parents=True)
+            shutil.copy2(VALIDATION_SCRIPT, validator)
+            config = {"localDir": "artifacts/baseline", "sha256": {"jazzy": "a" * 64}}
+            (validator.parent / "native_inventory_baseline.json").write_text(json.dumps(config), encoding="utf-8")
+            distro_dir = workspace / "artifacts/baseline/jazzy"
+            distro_dir.mkdir(parents=True)
+            zip_name = "Ros2ForUnity_jazzy_standalone_windows_x86_64.zip"
+            (distro_dir / zip_name).touch()
+            expected_zip = distro_dir / "windows_x86_64" / zip_name
+            command = [
+                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(validator),
+                "-RosDistro", "jazzy", "-RequireNativePluginInventory",
+            ]
+
+            missing = subprocess.run(command, cwd=workspace, capture_output=True, text=True)
+            self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+            self.assertIn("Required native plugin baseline ZIP missing:", missing.stderr)
+
+            expected_zip.parent.mkdir()
+            expected_zip.touch()
+            present = subprocess.run(command, cwd=workspace, capture_output=True, text=True)
+            self.assertEqual(present.returncode, 1, present.stdout + present.stderr)
+            self.assertIn("ros2-for-unity repository not found", present.stderr)
+
     def test_dry_run_uses_an_isolated_run_root(self):
         run_root = WORKSPACE_ROOT / ".build" / "test-r2fu-isolated-validation"
         r2fu_root = WORKSPACE_ROOT / "third-party" / "ros2-for-unity"

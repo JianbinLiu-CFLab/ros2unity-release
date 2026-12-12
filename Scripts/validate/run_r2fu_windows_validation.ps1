@@ -168,7 +168,7 @@ $nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Script
 $opensslPreflightScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_windows_openssl.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
 $nativePluginBaseline = Get-Content -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath "native_inventory_baseline.json") -Raw | ConvertFrom-Json
-$defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("{0}\{1}\Ros2ForUnity_{1}_standalone_windows_x86_64.zip" -f $nativePluginBaseline.localDir, $RosDistro)
+$defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("{0}\{1}\windows_x86_64\Ros2ForUnity_{1}_standalone_windows_x86_64.zip" -f $nativePluginBaseline.localDir, $RosDistro)
 $effectiveNativePluginExpectedZip = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
     $defaultNativePluginExpectedZip
 } else {
