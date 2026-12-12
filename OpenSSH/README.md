@@ -24,6 +24,9 @@ mode to create the build attestation. Sign it with the configured local key.
 pwsh -NoProfile -File .\Scripts\release\Initialize-R2fuReleaseSigner.ps1 -Attestation .\OpenSSH\release-attestation.json
 ```
 
+Run the signer from the release repository checkout. When invoking it from a
+build snapshot, pass `-WorkspaceRoot` with the path to that Git checkout.
+
 Pass the attestation, its detached signature, and the trusted allowed-signers
 file to the publisher. See [Release Publishing](../Scripts/README.md#release-publishing)
 for the dry-run and publication commands. Use a separately provisioned
