@@ -77,14 +77,16 @@ validation ladder, it also requires all four packaged metadata files to agree
 on the selected ROS distro, their source SHA, and the release tag. The passed
 identity is recorded in the output manifest.
 
-Use the tagged source checkouts for each rebuild and write the sidecars beside
-each ZIP under the versioned artifact root.
+Use the tagged source checkouts for each rebuild and write the ZIPs and
+sidecars under a versioned candidate directory. Reserve the published
+version directory for the fixed inventory baseline. Restore that baseline
+before a release rebuild using the command in the [validation ladder](#validation-ladder).
 
 ```powershell
-$releaseRoot = ".\artifacts\ros2-for-unity\v1.1.0"
-python .\Scripts\rebuild\rebuild_r2fu_humble_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 4 --output-dir "$releaseRoot\humble\windows_x86_64"
-python .\Scripts\rebuild\rebuild_r2fu_jazzy_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 8 --output-dir "$releaseRoot\jazzy\windows_x86_64"
-python .\Scripts\rebuild\rebuild_r2fu_lyrical_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 8 --output-dir "$releaseRoot\lyrical\windows_x86_64"
+$releaseCandidateRoot = ".\artifacts\ros2-for-unity\candidates\v1.1.0"
+python .\Scripts\rebuild\rebuild_r2fu_humble_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 4 --output-dir "$releaseCandidateRoot\humble\windows_x86_64"
+python .\Scripts\rebuild\rebuild_r2fu_jazzy_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 8 --output-dir "$releaseCandidateRoot\jazzy\windows_x86_64"
+python .\Scripts\rebuild\rebuild_r2fu_lyrical_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 8 --output-dir "$releaseCandidateRoot\lyrical\windows_x86_64"
 ```
 
 Without `--release-tag`, the same entry points remain available for ordinary
@@ -140,7 +142,7 @@ outputs are in protected storage.
 $releaseArgs = @(
     "--release-tag", "v1.1.0",
     "--include-jazzy-wsl2",
-    "--artifact-root", ".\artifacts\ros2-for-unity\v1.1.0"
+    "--artifact-root", ".\artifacts\ros2-for-unity\candidates\v1.1.0"
 )
 python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --write-attestation .\OpenSSH\release-attestation.json
 pwsh -NoProfile -File .\Scripts\release\Initialize-R2fuReleaseSigner.ps1 -Attestation .\OpenSSH\release-attestation.json
@@ -271,8 +273,8 @@ same versioned artifact root as the Windows ZIPs. This example uses tagged
 source clones under `src` in the release snapshot.
 
 ```powershell
-$releaseRoot = ".\artifacts\ros2-for-unity\v1.1.0"
-python .\Scripts\rebuild\rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py --distro Ubuntu --release-tag v1.1.0 --r2fu-root .\src\ros2-for-unity --ros2cs-root .\src\ros2cs --workspace-name r2fu-v1.1.0-jazzy --output-dir "$releaseRoot\jazzy\ubuntu_wsl2_x86_64"
+$releaseCandidateRoot = ".\artifacts\ros2-for-unity\candidates\v1.1.0"
+python .\Scripts\rebuild\rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py --distro Ubuntu --release-tag v1.1.0 --r2fu-root .\src\ros2-for-unity --ros2cs-root .\src\ros2cs --workspace-name r2fu-v1.1.0-jazzy --output-dir "$releaseCandidateRoot\jazzy\ubuntu_wsl2_x86_64"
 ```
 
 The Ubuntu ZIP contains sibling `Ros2ForUnity` and `StreamingAssets` directories.
