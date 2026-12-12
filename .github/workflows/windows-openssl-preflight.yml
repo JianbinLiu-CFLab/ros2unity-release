@@ -7,6 +7,7 @@ on:
       - Scripts/validate/**
       - Scripts/tests/validate/**
       - Scripts/env/Enter-Ros2*Env.py
+      - Scripts/tests/env/**
 
 permissions:
   contents: read
@@ -30,3 +31,5 @@ jobs:
           Get-Command cmake,ninja -CommandType Application -ErrorAction Stop
           New-Item -ItemType Directory -Force -Path 'third-party/ros2cs','ros2-windows/ros2_jazzy' | Out-Null
           python -B -m unittest discover -s Scripts/tests/validate -t Scripts -v
+      - name: Test ROS 2 environment launchers
+        run: python -B -m unittest discover -s Scripts/tests/env -t Scripts -v
