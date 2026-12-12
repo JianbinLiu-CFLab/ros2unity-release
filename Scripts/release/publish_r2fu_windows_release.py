@@ -2,14 +2,14 @@
 # Copyright (c) 2026 Jianbin Liu.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Purpose: Publish only release-gated Humble, Jazzy, and Lyrical R2FU Windows artifacts.
+# Purpose: Publish release-gated R2FU standalone artifacts.
 #
 # Modifications by Jianbin Liu:
 # - Validates ZIP, checksum, manifest, source provenance, and packaged metadata before upload.
 # - Verifies release-critical DLL bytes inside the ZIP against the manifest.
 # - Requires the licence, notice and third-party notices inside each ZIP.
 
-"""Publish a provenance-verified Ros2ForUnity Windows GitHub release."""
+"""Publish a provenance-verified Ros2ForUnity GitHub release."""
 
 from __future__ import annotations
 
@@ -26,12 +26,17 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from r2fu_zip import MAX_ARCHIVE_BYTES, checked_zip, file_blocks, member_blocks, read_metadata
+from r2fu_zip import (
+    MAX_ARCHIVE_BYTES, checked_zip, file_blocks, member_blocks, read_metadata, require_streaming_asset_indexes,
+)
 
 
 DEFAULT_REPOSITORY = "JianbinLiu-CFLab/ros2-for-unity"
 DEFAULT_PLATFORM = "windows_x86_64"
 REQUIRED_ROS_DISTROS = ("humble", "jazzy", "lyrical")
+WSL2_PLATFORM = "ubuntu_wsl2_x86_64"
+WINDOWS_LANES = tuple((distro, DEFAULT_PLATFORM) for distro in REQUIRED_ROS_DISTROS)
+WSL2_LANE = ("jazzy", WSL2_PLATFORM)
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[A-Za-z0-9_.-]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -69,9 +74,11 @@ class ReleaseArtifact:
     ros2_for_unity_sha: str
 
 
-def artifact_paths(artifact_root: pathlib.Path, ros_distro: str) -> tuple[pathlib.Path, ...]:
-    directory = artifact_root / ros_distro / DEFAULT_PLATFORM
-    basename = artifact_basename(ros_distro)
+def artifact_paths(
+    artifact_root: pathlib.Path, ros_distro: str, platform: str = DEFAULT_PLATFORM
+) -> tuple[pathlib.Path, ...]:
+    directory = artifact_root / ros_distro / platform
+    basename = artifact_basename(ros_distro, platform)
     return tuple(directory / f"{basename}.{extension}" for extension in ("zip", "sha256.txt", "manifest.json"))
 
 
@@ -85,9 +92,15 @@ def default_artifact_root() -> pathlib.Path:
     return workspace_root() / "artifacts" / "ros2-for-unity"
 
 
-def artifact_basename(ros_distro: str) -> str:
-    """Return the stable filename stem for one Windows standalone release ZIP."""
-    return f"Ros2ForUnity_{ros_distro}_standalone_windows_x86_64"
+def artifact_basename(ros_distro: str, platform: str = DEFAULT_PLATFORM) -> str:
+    """Return the stable filename stem for one standalone release ZIP."""
+    return f"Ros2ForUnity_{ros_distro}_standalone_{platform}"
+
+
+def ros2cs_metadata_paths(platform: str) -> tuple[str, ...]:
+    if platform == WSL2_PLATFORM:
+        return (*ROS2CS_METADATA_PATHS[:-1], "Plugins/Linux/x86_64/metadata_ros2cs.xml")
+    return ROS2CS_METADATA_PATHS
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -188,11 +201,12 @@ def validate_archive_metadata(
     release_tag: str,
     ros2cs_sha: str,
     ros2_for_unity_sha: str,
+    platform: str = DEFAULT_PLATFORM,
 ) -> None:
     """Require all archived metadata copies to match their declared release provenance."""
     checks = [
         ("ros2-for-unity", R2FU_METADATA_PATH, "ros2_for_unity", ros2_for_unity_sha),
-        *[("ros2cs", path, "ros2cs", ros2cs_sha) for path in ROS2CS_METADATA_PATHS],
+        *[("ros2cs", path, "ros2cs", ros2cs_sha) for path in ros2cs_metadata_paths(platform)],
     ]
     errors = []
     for component, relative_path, expected_root, expected_sha in checks:
@@ -258,9 +272,11 @@ def validate_release_artifact(
     artifact_root: pathlib.Path,
     ros_distro: str,
     release_tag: str,
+    *,
+    platform: str = DEFAULT_PLATFORM,
 ) -> ReleaseArtifact:
     """Validate one ZIP, sidecar, manifest, and embedded metadata before upload."""
-    zip_path, sha256_path, manifest_path = artifact_paths(artifact_root, ros_distro)
+    zip_path, sha256_path, manifest_path = artifact_paths(artifact_root, ros_distro, platform)
     missing = [str(path) for path in (zip_path, sha256_path, manifest_path) if not path.is_file()]
     if missing:
         raise RuntimeError("Release artifact is missing required file(s):\n" + "\n".join(f"  - {path}" for path in missing))
@@ -277,6 +293,8 @@ def validate_release_artifact(
         raise RuntimeError(f"Manifest '{manifest_path}' does not identify ROS distro '{ros_distro}'.")
     if require_text(manifest, "sha256", str(manifest_path)) != digest:
         raise RuntimeError(f"Manifest '{manifest_path}' SHA256 does not match '{zip_path}'.")
+    if platform == WSL2_PLATFORM and require_text(manifest, "platform", str(manifest_path)) != platform:
+        raise RuntimeError(f"Manifest '{manifest_path}' does not identify platform '{platform}'.")
     runtime_binary_hashes = require_runtime_binary_hashes(manifest, str(manifest_path))
 
     release_value = manifest.get("release")
@@ -301,12 +319,15 @@ def validate_release_artifact(
 
     try:
         with checked_zip(zip_path) as (archive, members):
+            if platform == WSL2_PLATFORM:
+                require_streaming_asset_indexes(members)
             validate_archive_metadata(
                 archive, members,
                 ros_distro=ros_distro,
                 release_tag=release_tag,
                 ros2cs_sha=ros2cs_sha,
                 ros2_for_unity_sha=ros2_for_unity_sha,
+                platform=platform,
             )
             validate_archive_binary_hashes(archive, members, runtime_binary_hashes)
             validate_archive_legal_files(members)
@@ -315,11 +336,13 @@ def validate_release_artifact(
     return ReleaseArtifact(ros_distro, zip_path, sha256_path, manifest_path, ros2cs_sha, ros2_for_unity_sha)
 
 
-def validate_release_artifacts(artifact_root: pathlib.Path, release_tag: str) -> list[ReleaseArtifact]:
+def validate_release_artifacts(
+    artifact_root: pathlib.Path, release_tag: str, lanes: tuple[tuple[str, str], ...] = WINDOWS_LANES
+) -> list[ReleaseArtifact]:
     """Validate the required release set and require one common source pair across it."""
     artifacts = [
-        validate_release_artifact(artifact_root, ros_distro, release_tag)
-        for ros_distro in REQUIRED_ROS_DISTROS
+        validate_release_artifact(artifact_root, ros_distro, release_tag, platform=platform)
+        for ros_distro, platform in lanes
     ]
     ros2cs_shas = {artifact.ros2cs_sha for artifact in artifacts}
     if len(ros2cs_shas) != 1:
@@ -330,10 +353,12 @@ def validate_release_artifacts(artifact_root: pathlib.Path, release_tag: str) ->
     return artifacts
 
 
-def snapshot_artifacts(source: pathlib.Path, snapshot: pathlib.Path) -> dict[str, str]:
+def snapshot_artifacts(
+    source: pathlib.Path, snapshot: pathlib.Path, lanes: tuple[tuple[str, str], ...] = WINDOWS_LANES
+) -> dict[str, str]:
     digests = {}
-    for distro in REQUIRED_ROS_DISTROS:
-        for path in artifact_paths(source, distro):
+    for distro, platform in lanes:
+        for path in artifact_paths(source, distro, platform):
             destination = snapshot / path.relative_to(source)
             destination.parent.mkdir(parents=True, exist_ok=True)
             limit = MAX_ARCHIVE_BYTES if path.suffix == ".zip" else MAX_SIDECAR_BYTES
@@ -375,10 +400,10 @@ def verify_attestation(args: argparse.Namespace, snapshot: pathlib.Path) -> dict
 
 def release_command(*, repo: str, release_tag: str, artifacts: list[ReleaseArtifact]) -> list[str]:
     """Build the explicit gh command that uploads every verified release asset."""
-    notes = (
-        "Windows standalone release for ROS 2 Humble, Jazzy, and Lyrical.\n\n"
-        "The release assets were verified against a signed build attestation."
-    )
+    notes = "Windows standalone release for ROS 2 Humble, Jazzy, and Lyrical.\n"
+    if any(artifact.zip_path.parent.name == WSL2_PLATFORM for artifact in artifacts):
+        notes += "Ubuntu x86_64 standalone for Jazzy, built and validated in WSL2.\n"
+    notes += "\nThe release assets were verified against a signed build attestation."
     command = [
         "gh",
         "release",
@@ -472,6 +497,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--release-tag", required=True, help="Existing R2FU tag to publish, for example v0.8.0.")
     parser.add_argument("--artifact-root", type=pathlib.Path, default=default_artifact_root())
     parser.add_argument("--repo", default=DEFAULT_REPOSITORY)
+    parser.add_argument("--include-jazzy-wsl2", action="store_true", help="Include the gated Jazzy Ubuntu ZIP and sidecars.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Verify the signed release locally without upload.")
     mode.add_argument("--write-attestation", type=pathlib.Path, help="Write an unsigned build attestation on the trusted builder.")
@@ -481,7 +507,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Validate artifacts first, then create one GitHub release with all nine assets."""
+    """Validate artifacts first, then create one GitHub release with all selected assets."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if not RELEASE_TAG_RE.fullmatch(args.release_tag):
         raise SystemExit(f"Invalid --release-tag: {args.release_tag}")
@@ -496,13 +522,14 @@ def main(argv: list[str] | None = None) -> int:
     private_root = pathlib.Path.home().resolve()
     if private_root.is_relative_to(args.artifact_root.resolve()):
         raise RuntimeError("The publisher's private home directory must be outside the artifact root.")
+    lanes = (*WINDOWS_LANES, WSL2_LANE) if args.include_jazzy_wsl2 else WINDOWS_LANES
     with tempfile.TemporaryDirectory(dir=private_root, prefix=".r2fu-release-") as directory:
         snapshot = pathlib.Path(directory)
         signed = None if args.write_attestation else verify_attestation(args, snapshot)
-        digests = snapshot_artifacts(args.artifact_root, snapshot)
+        digests = snapshot_artifacts(args.artifact_root, snapshot, lanes)
         if signed is not None and signed.get("assets") != digests:
             raise RuntimeError("Snapshot asset digests do not match the signed attestation.")
-        artifacts = validate_release_artifacts(snapshot, args.release_tag)
+        artifacts = validate_release_artifacts(snapshot, args.release_tag, lanes)
         attestation = {
             "repository": args.repo,
             "releaseTag": args.release_tag,

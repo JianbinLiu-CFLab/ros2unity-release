@@ -56,9 +56,11 @@ def write_release_artifact(
     release_tag: str,
     ros2cs_sha: str,
     ros2_for_unity_sha: str,
+    platform: str = "windows_x86_64",
 ) -> None:
-    artifact_name = f"Ros2ForUnity_{ros_distro}_standalone_windows_x86_64.zip"
-    output_dir = artifact_root / ros_distro / "windows_x86_64"
+    native_dir = "Linux" if platform == "ubuntu_wsl2_x86_64" else "Windows"
+    artifact_name = f"Ros2ForUnity_{ros_distro}_standalone_{platform}.zip"
+    output_dir = artifact_root / ros_distro / platform
     output_dir.mkdir(parents=True, exist_ok=True)
     zip_path = output_dir / artifact_name
     r2fu_metadata = write_metadata("ros2_for_unity", ros_distro, ros2_for_unity_sha, release_tag)
@@ -67,10 +69,14 @@ def write_release_artifact(
         archive.writestr("Ros2ForUnity/metadata_ros2_for_unity.xml", r2fu_metadata)
         archive.writestr("Ros2ForUnity/metadata_ros2cs.xml", ros2cs_metadata)
         archive.writestr("Ros2ForUnity/Plugins/metadata_ros2cs.xml", ros2cs_metadata)
-        archive.writestr("Ros2ForUnity/Plugins/Windows/x86_64/metadata_ros2cs.xml", ros2cs_metadata)
+        archive.writestr(f"Ros2ForUnity/Plugins/{native_dir}/x86_64/metadata_ros2cs.xml", ros2cs_metadata)
         archive.writestr("Ros2ForUnity/Plugins/ros2cs_common.dll", b"ros2cs-common-assembly")
         for legal_path in module.REQUIRED_LEGAL_FILES:
             archive.writestr(legal_path, "text of " + legal_path)
+        if native_dir == "Linux":
+            indexes = "StreamingAssets/Ros2ForUnity/share/ament_index/resource_index"
+            archive.writestr(f"{indexes}/packages/rmw_implementation", b"")
+            archive.writestr(f"{indexes}/rmw_typesupport/rmw_fastrtps_cpp", b"fastrtps")
 
     digest = module.sha256_file(zip_path)
     (output_dir / artifact_name.replace(".zip", ".sha256.txt")).write_text(
@@ -80,6 +86,7 @@ def write_release_artifact(
     manifest = {
         "artifactName": artifact_name,
         "rosDistro": ros_distro,
+        "platform": platform,
         "sha256": digest,
         "runtimeBinaryHashes": {
             "Plugins/ros2cs_common.dll": module.hashlib.sha256(b"ros2cs-common-assembly").hexdigest(),
@@ -96,7 +103,7 @@ def write_release_artifact(
                 "ros2csMetadataPaths": [
                     "metadata_ros2cs.xml",
                     "Plugins/metadata_ros2cs.xml",
-                    "Plugins/Windows/x86_64/metadata_ros2cs.xml",
+                    f"Plugins/{native_dir}/x86_64/metadata_ros2cs.xml",
                 ],
             },
         },
@@ -338,6 +345,64 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
                            encoding="utf-8")
         return artifacts, attestation, [*args, "--attestation", str(attestation), "--allowed-signers", str(signers)]
 
+    @unittest.skipUnless(
+        os.name == "nt" and all(shutil.which(tool) for tool in ("pwsh", "ssh-keygen", "git")),
+        "Windows, PowerShell, OpenSSH and Git are required to test signer setup",
+    )
+    def test_signer_initializes_in_legacy_argument_mode(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            workspace = root / "release builder"
+            subprocess.run(["git", "init", "-q", str(workspace)], check=True, capture_output=True)
+
+            artifacts = root / "artifacts"
+            self.write_all_artifacts(module, artifacts)
+            write_release_artifact(
+                module, artifacts, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
+                release_tag=self.release_tag, ros2cs_sha=self.ros2cs_sha,
+                ros2_for_unity_sha=self.ros2_for_unity_sha,
+            )
+            attestation = root / "release attestation.json"
+            args = [
+                "--artifact-root", str(artifacts), "--release-tag", self.release_tag,
+                "--repo", "owner/repo", "--include-jazzy-wsl2",
+            ]
+            self.assertEqual(module.main([*args, "--write-attestation", str(attestation)]), 0)
+
+            launcher = root / "run signer.ps1"
+            launcher.write_text(
+                "param($Signer, $Workspace, $Attestation)\n"
+                "$PSNativeCommandArgumentPassing = 'Legacy'\n"
+                "$PSNativeCommandUseErrorActionPreference = $false\n"
+                "& $Signer -WorkspaceRoot $Workspace -Attestation $Attestation\n",
+                encoding="utf-8",
+            )
+            launcher_args = [
+                "pwsh", "-NoProfile", "-NonInteractive", "-File", str(launcher),
+                str(SCRIPT_PATH.with_name("Initialize-R2fuReleaseSigner.ps1")),
+            ]
+            capture = dict(capture_output=True, encoding="utf-8", errors="replace", timeout=45)
+            nested = workspace / "nested"
+            nested.mkdir()
+            rejected = subprocess.run([*launcher_args, str(nested), str(attestation)], **capture)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Use the release repository root as WorkspaceRoot", rejected.stderr)
+
+            command = [*launcher_args, str(workspace), str(attestation)]
+            rejected = subprocess.run(command, **capture)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("OpenSSH/release-builder-key must be ignored by Git", rejected.stderr)
+            self.assertFalse((workspace / "OpenSSH").exists())
+
+            (workspace / ".gitignore").write_text("/OpenSSH/*\n", encoding="utf-8")
+            completed = subprocess.run(command, **capture)
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            signers = workspace / "OpenSSH" / "allowed_signers"
+            self.assertEqual(module.main([
+                *args, "--attestation", str(attestation), "--allowed-signers", str(signers), "--dry-run",
+            ]), 0)
+
     @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required to test signing")
     def test_attestation_covers_the_zip_and_its_sidecars(self):
         module = load_module()
@@ -468,6 +533,59 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 3)
             self.assertEqual(sum(path.endswith(".manifest.json") for path in command), 3)
             self.assertEqual("--prerelease" in command, module.is_prerelease_tag(self.release_tag))
+
+    def test_wsl2_release_rejects_missing_streaming_assets_despite_matching_hashes(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            platform = "ubuntu_wsl2_x86_64"
+            write_release_artifact(
+                module, artifact_root, ros_distro="jazzy", platform=platform,
+                release_tag=self.release_tag, ros2cs_sha=self.ros2cs_sha,
+                ros2_for_unity_sha=self.ros2_for_unity_sha,
+            )
+            zip_path, _, _ = module.artifact_paths(artifact_root, "jazzy", platform)
+            rewrite_archive(zip_path, lambda entries: [
+                (name, data) for name, data in entries if not name.startswith("StreamingAssets/")
+            ])
+
+            with self.assertRaisesRegex(RuntimeError, "StreamingAssets resource index"):
+                module.validate_release_artifact(artifact_root, "jazzy", self.release_tag, platform=platform)
+
+    def test_wsl2_attestation_and_upload_include_twelve_assets(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            artifact_root = root / "assets"
+            source = {"ros2cs_sha": "a" * 40, "ros2_for_unity_sha": "b" * 40}
+            for ros_distro in ("humble", "jazzy", "lyrical"):
+                write_release_artifact(
+                    module, artifact_root, ros_distro=ros_distro, release_tag=self.release_tag, **source
+                )
+            write_release_artifact(
+                module, artifact_root, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
+                release_tag=self.release_tag, **source,
+            )
+            attestation_path = root / "attestation.json"
+            self.assertEqual(module.main([
+                "--include-jazzy-wsl2", "--release-tag", self.release_tag,
+                "--artifact-root", str(artifact_root), "--write-attestation", str(attestation_path),
+            ]), 0)
+            digests = json.loads(attestation_path.read_text(encoding="utf-8"))["assets"]
+            all_paths = [path for path in artifact_root.glob("*/*/*") if path.is_file()]
+            self.assertEqual(len(digests), 12)
+            self.assertEqual(digests, {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in all_paths})
+
+            lanes = (*module.WINDOWS_LANES, module.WSL2_LANE)
+            artifacts = module.validate_release_artifacts(artifact_root, self.release_tag, lanes)
+            command = module.release_command(repo=module.DEFAULT_REPOSITORY, release_tag=self.release_tag, artifacts=artifacts)
+            self.assertCountEqual(command[-12:], list(map(str, all_paths)))
+            write_release_artifact(
+                module, artifact_root, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
+                release_tag=self.release_tag, ros2cs_sha="c" * 40, ros2_for_unity_sha="b" * 40,
+            )
+            with self.assertRaisesRegex(RuntimeError, "different ros2cs source SHAs"):
+                module.validate_release_artifacts(artifact_root, self.release_tag, lanes)
 
     def test_suffixed_tags_are_prereleases(self):
         module = load_module()

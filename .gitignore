@@ -53,3 +53,6 @@ AGENTS.md
 *.local.*
 workspace.local.json
 .env.local
+
+/OpenSSH/*
+!/OpenSSH/README.md

@@ -21,6 +21,10 @@ MAX_RATIO = 256
 BLOCK_BYTES = 1024**2
 ASSET_ROOT = "Ros2ForUnity"
 PACKAGE_ROOTS = {ASSET_ROOT, "StreamingAssets"}
+STREAMING_ASSET_INDEXES = (
+    f"StreamingAssets/{ASSET_ROOT}/share/ament_index/resource_index/packages/rmw_implementation",
+    f"StreamingAssets/{ASSET_ROOT}/share/ament_index/resource_index/rmw_typesupport/rmw_fastrtps_cpp",
+)
 INVALID_COMPONENT = re.compile(r'[<>:"\\|?*~\x00-\x1f\x7f]')
 DEVICE_NAME = re.compile(r"CON(?:IN\$|OUT\$)?|PRN|AUX|NUL|(?:COM|LPT)[0-9]")
 
@@ -109,6 +113,12 @@ def checked_zip(path: Path):
         check_archive_index(stream)
         with zipfile.ZipFile(stream) as archive:
             yield archive, checked_members(archive)
+
+
+def require_streaming_asset_indexes(members: dict[str, zipfile.ZipInfo]) -> None:
+    missing = [name for name in STREAMING_ASSET_INDEXES if name not in members or members[name].is_dir()]
+    if missing:
+        raise RuntimeError("Missing StreamingAssets resource indexes: " + ", ".join(missing))
 
 
 def file_blocks(path: Path, limit: int = MAX_ARCHIVE_BYTES):

@@ -155,6 +155,37 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
             for path, expected in previous_files.items():
                 self.assertEqual(path.read_bytes(), expected)
 
+    def test_rejects_a_zip_missing_streaming_assets_before_publishing_outputs(self):
+        module = load_module()
+        with workspace_tempdir() as directory:
+            root = pathlib.Path(directory)
+            asset_dir = root / "Ros2ForUnity"
+            write_required_asset_files(asset_dir)
+            for name in module.required_files_for_distro("jazzy"):
+                path = (root if name.startswith("StreamingAssets/") else asset_dir) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            r2fu_root = root / "r2fu"
+            write_legal_files(r2fu_root)
+            output = root / "out"
+            args = {
+                "asset_dir": asset_dir,
+                "output_dir": output,
+                "ros2_for_unity_root": r2fu_root,
+                "check_required": True,
+            }
+            previous = module.package_asset(**args)
+            previous_files = {
+                path: path.read_bytes() for path in (previous.zip_path, previous.sha256_path, previous.manifest_path)
+            }
+
+            with mock.patch.object(module, "iter_package_files", return_value=module.iter_asset_files(asset_dir)):
+                with self.assertRaisesRegex(RuntimeError, "Required files missing from the Windows ZIP: StreamingAssets/"):
+                    module.package_asset(**args)
+            self.assertEqual(set(output.iterdir()), set(previous_files))
+            for path, expected in previous_files.items():
+                self.assertEqual(path.read_bytes(), expected)
+
     def test_default_paths_are_workspace_relative(self):
         module = load_module()
         workspace_root = SCRIPT_PATH.resolve().parents[2]

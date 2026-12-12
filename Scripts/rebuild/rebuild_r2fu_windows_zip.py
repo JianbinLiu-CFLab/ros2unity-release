@@ -215,7 +215,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print("Running full validation before packaging:")
     print(" ".join(command))
-    subprocess.run(command, cwd=root, check=True)
+    legacy_shell_env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+    subprocess.run(command, cwd=root, env=legacy_shell_env, check=True)
 
     if args.dry_run:
         print("Dry run complete; packaging skipped.")

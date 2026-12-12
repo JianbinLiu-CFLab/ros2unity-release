@@ -77,10 +77,14 @@ validation ladder, it also requires all four packaged metadata files to agree
 on the selected ROS distro, their source SHA, and the release tag. The passed
 identity is recorded in the output manifest.
 
+Use the tagged source checkouts for each rebuild and write the sidecars beside
+each ZIP under the versioned artifact root.
+
 ```powershell
-python .\Scripts\rebuild\rebuild_r2fu_humble_windows_zip.py --clean --release-tag v1.0.0-rc.1 --parallel-workers 8
-python .\Scripts\rebuild\rebuild_r2fu_jazzy_windows_zip.py --clean --release-tag v1.0.0-rc.1 --parallel-workers 8
-python .\Scripts\rebuild\rebuild_r2fu_lyrical_windows_zip.py --clean --release-tag v1.0.0-rc.1 --parallel-workers 8
+$releaseRoot = ".\artifacts\ros2-for-unity\v1.1.0"
+python .\Scripts\rebuild\rebuild_r2fu_humble_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 4 --output-dir "$releaseRoot\humble\windows_x86_64"
+python .\Scripts\rebuild\rebuild_r2fu_jazzy_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 8 --output-dir "$releaseRoot\jazzy\windows_x86_64"
+python .\Scripts\rebuild\rebuild_r2fu_lyrical_windows_zip.py --clean --release-tag v1.1.0 --parallel-workers 8 --output-dir "$releaseRoot\lyrical\windows_x86_64"
 ```
 
 Without `--release-tag`, the same entry points remain available for ordinary
@@ -122,33 +126,34 @@ logs and validation reports remain under its compact `.build\m` run root. Use
 
 ## Release Publishing
 
-Use the publisher only after all three `--release-tag` rebuilds have passed and
-the R2FU tag already exists on GitHub. The build attestation binds the
-repository, tag, both source commits and SHA-256 digests of all nine release
-assets. Generate and sign it on the trusted builder while its newly validated
-outputs are still in protected build storage. Use a dedicated OpenSSH signing
-key held by the builder.
+Run the publisher after validation passes and the R2FU tag exists on GitHub.
+For a four-ZIP release, build the Jazzy Ubuntu WSL2 archive with the same
+`--release-tag` passed to the three Windows rebuilds. Store each ZIP and its
+sidecars in `<artifact-root>/<distro>/<platform>`. Use the same artifact root
+and lane selection when writing, verifying, and publishing the attestation.
 
-```powershell
-python .\Scripts\release\publish_r2fu_windows_release.py --release-tag v1.0.0-rc.1 --write-attestation .\release-attestation.json
-ssh-keygen -Y sign -f C:\protected\release-builder-key -n ros2unity-release .\release-attestation.json
-```
-
-On the publisher, provision an OpenSSH allowed-signers file through a trusted
-channel. Put the approved public key on a line beginning with
-`r2fu-release-builder` and keep the file outside the staging tree in a location
-writable only by release administrators. Pass the attestation alongside its
-detached `.sig` file.
+Follow the [OpenSSH guide](../OpenSSH/README.md) to configure the local signer.
+On the trusted builder, generate and sign the attestation while the validated
+outputs are in protected storage.
 
 ```powershell
 $releaseArgs = @(
-    "--release-tag", "v1.0.0-rc.1",
-    "--attestation", ".\release-attestation.json",
-    "--allowed-signers", "C:\protected\allowed_signers"
+    "--release-tag", "v1.1.0",
+    "--include-jazzy-wsl2",
+    "--artifact-root", ".\artifacts\ros2-for-unity\v1.1.0"
 )
-python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --dry-run
-python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --write-attestation .\OpenSSH\release-attestation.json
+pwsh -NoProfile -File .\Scripts\release\Initialize-R2fuReleaseSigner.ps1 -Attestation .\OpenSSH\release-attestation.json
+$trustArgs = @(
+    "--attestation", ".\OpenSSH\release-attestation.json",
+    "--allowed-signers", ".\OpenSSH\allowed_signers"
+)
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs @trustArgs --dry-run
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs @trustArgs
 ```
+
+Provision the allowed-signers file separately when using a different publisher.
+Keep it outside the staging tree in a location writable by release administrators.
 
 The publisher copies the assets into a temporary directory in its private
 home and verifies every digest, embedded metadata and source identity.
@@ -159,9 +164,9 @@ makes it public only after the API reports the expected SHA-256 digest for
 every uploaded asset. An upload or verification failure leaves any created
 release in draft. Suffixed tags are published as prereleases.
 
-`--artifact-root` must contain `<distro>\windows_x86_64\` for Humble, Jazzy and
-Lyrical. The publisher covers the Windows ZIPs only; the WSL2 Linux ZIP is not
-part of a release.
+`--artifact-root` contains `<distro>\windows_x86_64\` for Humble, Jazzy and
+Lyrical. With `--include-jazzy-wsl2`, it also contains
+`jazzy\ubuntu_wsl2_x86_64\`. The four-ZIP attestation covers all twelve files.
 
 ### Recover a Failed Draft
 
@@ -174,9 +179,9 @@ part of a release.
 3. Delete only the verified draft from the **Releases** page and keep the Git
    tag. If the failed run left no draft, proceed directly to retry after
    resolving the failure. [GitHub release management](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#deleting-a-release)
-4. Repeat the signed dry run and publication commands above. If the approved
-   build outputs changed, generate and sign a fresh attestation on the trusted
-   builder first.
+4. Repeat the signed dry run and publication commands above with the same
+   artifact root and lane selection. If the approved build outputs changed,
+   generate and sign a fresh attestation at a new path on the trusted builder.
 
 ## Validation Ladder
 
@@ -192,16 +197,20 @@ ladder:
 - checks the selected ROS 2 Windows environment
 - records the OpenSSL DLL paths selected by CMake before dependency import
 - rebuilds the Ros2ForUnity standalone asset
-- checks the ros2cs build cache against the recorded OpenSSL paths before tests
-- runs `ros2cs_tests`
-- collects `colcon test-result`
-- runs managed/native asset sanity checks
+- checks the ros2cs build cache against the recorded OpenSSL paths
+- checks the staged managed/native plugins and required `StreamingAssets` entries
+- runs `ros2cs_tests` and collects `colcon test-result`
 - writes a validation summary JSON under `.build\reports`
 
-The OpenSSL check uses the versioned DLL names for Humble (1.1), Jazzy (3) and
-Lyrical (3). Its scope is the DLL filenames, file existence and resolved path
-consistency. The selected SSL and crypto files must share a directory inside
-the selected ROS 2 installation.
+With ros2cs v1.1.0, the preflight invokes the same CMake resolver used by the
+build. It requires an OpenSSL 1.1 pair for Humble and an OpenSSL 3 pair for Jazzy
+and Lyrical. Both DLLs must resolve to the same directory inside the selected
+ROS 2 installation.
+
+Use `-SkipBuild -Redeploy` to stage an existing standalone ros2cs install through
+the normal deployment script. Reuse the prior build's `-RunRoot`, source roots,
+and ROS distro. Asset sanity checks run after redeployment, and the ZIP packager
+checks the packaged `StreamingAssets` entries before replacing the output.
 
 The native plugin inventory compares the staged DLLs with the release ZIP named in
 `Scripts\validate\native_inventory_baseline.json` (tag, local path and SHA-256 per
@@ -256,6 +265,19 @@ Outputs are written to:
 ```text
 .\artifacts\ros2-for-unity\jazzy\ubuntu_wsl2_x86_64
 ```
+
+For v1.1.0, use clean tagged source checkouts and place the Ubuntu ZIP in the
+same versioned artifact root as the Windows ZIPs. This example uses tagged
+source clones under `src` in the release snapshot.
+
+```powershell
+$releaseRoot = ".\artifacts\ros2-for-unity\v1.1.0"
+python .\Scripts\rebuild\rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py --distro Ubuntu --release-tag v1.1.0 --r2fu-root .\src\ros2-for-unity --ros2cs-root .\src\ros2cs --workspace-name r2fu-v1.1.0-jazzy --output-dir "$releaseRoot\jazzy\ubuntu_wsl2_x86_64"
+```
+
+The Ubuntu ZIP contains sibling `Ros2ForUnity` and `StreamingAssets` directories.
+The build and release publisher check the required ament resource indexes
+under `StreamingAssets`.
 
 Keep `ubuntu_wsl2_x86_64` in the artifact path/name for this script. It means
 the Linux asset was built and closure-checked in WSL2; it does not claim native

@@ -38,10 +38,9 @@ ignored by this repository.
 - Do not track generated artifacts, build outputs, or nested repository contents.
 - Keep `ros2cs` and `ros2-for-unity` commits, PRs, and releases in their own repos.
 - Use this repo to make the release process reproducible. It produces three kinds of output:
-  - Release artifacts: the Humble, Jazzy and Lyrical Windows ZIPs, published by
-    `Scripts\release\publish_r2fu_windows_release.py`.
-  - Validation artifacts: the Jazzy Ubuntu WSL2 ZIP. It has no `--release-tag`
-    gate and is not uploaded to the GitHub release.
+  - Release artifacts: the Humble, Jazzy and Lyrical Windows ZIPs and the
+    Jazzy Ubuntu x86_64 ZIP built in WSL2. Each ZIP is published with its
+    checksum and manifest.
   - Runtime evidence: Unity Player smoke on Windows and Linux (WSL2).
 - Suffixed tags (`-rc.N`) are published as prereleases.
 
@@ -49,7 +48,7 @@ ignored by this repository.
 
 1. Merge all release changes and version-reference updates into `ros2cs`
    `main`.
-2. Tag the final merged `ros2cs` commit and resolve its exact SHA.
+2. Tag the merged `ros2cs` commit selected for the release and record its exact SHA.
 3. Run `Scripts\release\bump_ros2unity_versions.py` with the release versions
    and an explicit `--ros2cs-sha <tagged ros2cs SHA>`, first with `--dry-run`.
    Merge the resulting `ros2-for-unity` version references and `ros2cs.repos`
@@ -60,13 +59,18 @@ ignored by this repository.
    `ros2cs.repos` pins the tagged `ros2cs` commit.
 5. Build the Humble, Jazzy and Lyrical Windows release ZIPs with clean
    `--release-tag` rebuilds or the Windows release matrix.
-6. Build the Jazzy Ubuntu WSL2 ZIP from the same source commits for Linux
-   validation. It is not part of the GitHub release.
-7. Collect Unity evidence on the rebuilt ZIPs: R2FU `tests\UnityTestHost`
-   EditMode and PlayMode, Mono/IL2CPP host Players, Windows Player smoke for all
-   three distros, and Jazzy Linux Player smoke under WSL2.
-8. Create and sign the build attestation on the trusted builder, then run the
+6. Build the Jazzy Ubuntu WSL2 ZIP with `--release-tag` from the same
+   tagged source commits. Put each ZIP, checksum and manifest under the same
+   versioned artifact root used by the publisher.
+7. Verify the Windows native inventory and inspect the packaged Ubuntu shared
+   libraries for RPATH and RUNPATH entries. Neither search path may contain a
+   standalone dot component.
+8. Collect Unity evidence on the rebuilt ZIPs with R2FU `tests\UnityTestHost`
+   EditMode and PlayMode, Mono/IL2CPP host Players, and F-12 domain reload with
+   an external observer. Run Windows Player smoke for all three distros,
+   including Lyrical with Zenoh, and Jazzy Linux Player smoke under WSL2.
+9. Create and sign the build attestation on the trusted builder, then run the
    publisher in dry-run mode with that attestation. Publish after validation
-   passes. See the release publishing commands below.
+   passes.
 
 See [Scripts/README.md](Scripts/README.md) for the commands.

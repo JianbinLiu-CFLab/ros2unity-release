@@ -99,10 +99,12 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
         self.assertLess(order.index("Windows OpenSSL preflight"), order.index("ros2cs dependency import"))
         self.assertLess(order.index("r2fu standalone build"), order.index("Windows OpenSSL build cache check"))
         self.assertLess(order.index("Windows OpenSSL build cache check"), order.index("ros2cs_tests"))
+        self.assertLess(order.index("asset sanity"), order.index("ros2cs_tests"))
         preflight_command = rows_by_name["Windows OpenSSL preflight"]["command"]
         cache_command = rows_by_name["Windows OpenSSL build cache check"]["command"]
         for command in (preflight_command, cache_command):
             self.assertIn("--ros-distro jazzy", command)
+            self.assertIn("--ros2cs-root", command)
             self.assertIn(path_mapping["mappedRos2csBuildBase"], command)
         self.assertIn("--record-selection ", preflight_command)
         selection = preflight_command.split("--record-selection ", 1)[1]
