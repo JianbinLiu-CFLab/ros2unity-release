@@ -144,11 +144,18 @@ That PowerShell script does not create a zip. It only runs the Windows validatio
 ladder:
 
 - checks the selected ROS 2 Windows environment
+- records the OpenSSL DLL paths selected by CMake before dependency import
 - rebuilds the Ros2ForUnity standalone asset
+- checks the ros2cs build cache against the recorded OpenSSL paths before tests
 - runs `ros2cs_tests`
 - collects `colcon test-result`
 - runs managed/native asset sanity checks
 - writes a validation summary JSON under `.build\reports`
+
+The OpenSSL check uses the versioned DLL names for Humble (1.1), Jazzy (3) and
+Lyrical (3). Its scope is the DLL filenames, file existence and resolved path
+consistency. The selected SSL and crypto files must share a directory inside
+the selected ROS 2 installation.
 
 The native plugin inventory compares the staged DLLs with the release ZIP named in
 `Scripts\validate\native_inventory_baseline.json` (tag, local path and SHA-256 per

@@ -97,8 +97,16 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
         rows_by_name = {row["name"]: row for row in summary["rows"]}
         order = list(rows_by_name)
         self.assertLess(order.index("Windows OpenSSL preflight"), order.index("ros2cs dependency import"))
-        self.assertIn("--ros-distro jazzy", rows_by_name["Windows OpenSSL preflight"]["command"])
-        self.assertIn(path_mapping["mappedRos2csBuildBase"], rows_by_name["Windows OpenSSL preflight"]["command"])
+        self.assertLess(order.index("r2fu standalone build"), order.index("Windows OpenSSL build cache check"))
+        self.assertLess(order.index("Windows OpenSSL build cache check"), order.index("ros2cs_tests"))
+        preflight_command = rows_by_name["Windows OpenSSL preflight"]["command"]
+        cache_command = rows_by_name["Windows OpenSSL build cache check"]["command"]
+        for command in (preflight_command, cache_command):
+            self.assertIn("--ros-distro jazzy", command)
+            self.assertIn(path_mapping["mappedRos2csBuildBase"], command)
+        self.assertIn("--record-selection ", preflight_command)
+        selection = preflight_command.split("--record-selection ", 1)[1]
+        self.assertTrue(cache_command.endswith(f"--verify-selection {selection}"), cache_command)
         self.assertEqual(
             pathlib.Path(rows_by_name["r2fu standalone build"]["cwd"]),
             pathlib.Path(path_mapping["mappedR2fuRoot"]),

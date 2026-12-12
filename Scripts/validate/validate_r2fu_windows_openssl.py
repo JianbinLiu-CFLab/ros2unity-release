@@ -1,11 +1,12 @@
 import argparse
+import json
 import pathlib
 import subprocess
 import sys
 import tempfile
 
 
-OPENSSL_ABI = {"humble": "1_1", "jazzy": "3", "lyrical": "3"}
+OPENSSL_DLL_SUFFIX = {"humble": "1_1", "jazzy": "3", "lyrical": "3"}
 OPENSSL_KEYS = ("openssl_ssl_PATH", "openssl_crypto_PATH")
 CMAKE_PROBE = """\
 cmake_minimum_required(VERSION 3.16)
@@ -34,52 +35,91 @@ def resolve_openssl() -> dict[str, str]:
         return read_openssl_cache(build / "CMakeCache.txt")
 
 
-def validate_openssl(distro: str, ros_root: pathlib.Path, build_base: pathlib.Path) -> None:
-    selected = resolve_openssl()
+def validate_pair(distro: str, ros_root: pathlib.Path, selected: dict[str, str]) -> dict[str, pathlib.Path]:
     ssl, crypto = (pathlib.Path(selected.get(key, "")) for key in OPENSSL_KEYS)
-    expected_ssl = f"libssl-{OPENSSL_ABI[distro]}-x64.dll"
-    expected_crypto = f"libcrypto-{OPENSSL_ABI[distro]}-x64.dll"
-    print(f"CMake OpenSSL SSL: {selected.get(OPENSSL_KEYS[0], '(not found)')}")
-    print(f"CMake OpenSSL Crypto: {selected.get(OPENSSL_KEYS[1], '(not found)')}")
-
+    suffix = OPENSSL_DLL_SUFFIX[distro]
+    expected_ssl = f"libssl-{suffix}-x64.dll"
+    expected_crypto = f"libcrypto-{suffix}-x64.dll"
     ros_root = ros_root.resolve()
-    ssl_dir = ssl.resolve().parent
+    ssl_path, crypto_path = ssl.resolve(), crypto.resolve()
     if (
         ssl.name.lower() != expected_ssl
         or crypto.name.lower() != expected_crypto
         or not ssl.is_file()
         or not crypto.is_file()
-        or ssl_dir != crypto.resolve().parent
-        or not ssl_dir.is_relative_to(ros_root)
+        or ssl_path.parent != crypto_path.parent
+        or not ssl_path.parent.is_relative_to(ros_root)
     ):
         raise RuntimeError(
             f"{distro} requires {expected_ssl} and {expected_crypto} from the same "
             f"directory inside {ros_root}. Restore the ROS OpenSSL pair or remove the "
             "unexpected provider from the build PATH or CMAKE_PREFIX_PATH."
         )
+    return dict(zip(OPENSSL_KEYS, (ssl_path, crypto_path)))
 
+
+def validate_openssl(distro: str, ros_root: pathlib.Path, build_base: pathlib.Path) -> dict[str, pathlib.Path]:
+    selected = resolve_openssl()
+    print(f"CMake OpenSSL SSL: {selected.get(OPENSSL_KEYS[0], '(not found)')}")
+    print(f"CMake OpenSSL Crypto: {selected.get(OPENSSL_KEYS[1], '(not found)')}")
+    pair = validate_pair(distro, ros_root, selected)
     cache = build_base / "ros2cs_core" / "CMakeCache.txt"
     if cache.is_file():
         for key, path in read_openssl_cache(cache).items():
-            if pathlib.Path(path).resolve() != pathlib.Path(selected[key]).resolve():
+            if pathlib.Path(path).resolve() != pair[key]:
                 raise RuntimeError(
                     f"{cache} contains a stale {key}={path}. "
                     f"Expected {selected[key]}. Run the rebuild with --clean."
                 )
 
     print(f"Windows OpenSSL preflight passed for {distro}.")
+    return pair
+
+
+def verify_build_cache(
+    distro: str, ros_root: pathlib.Path, build_base: pathlib.Path, selection_path: pathlib.Path
+) -> None:
+    expected = json.loads(selection_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(expected, dict)
+        or expected.keys() != set(OPENSSL_KEYS)
+        or not all(isinstance(path, str) and pathlib.Path(path).is_absolute() for path in expected.values())
+    ):
+        raise RuntimeError(f"Invalid OpenSSL preflight selection in {selection_path}.")
+
+    cache = build_base / "ros2cs_core" / "CMakeCache.txt"
+    selected = read_openssl_cache(cache)
+    for key in OPENSSL_KEYS:
+        path = selected.get(key)
+        if path is None or pathlib.Path(path).resolve() != pathlib.Path(expected[key]):
+            raise RuntimeError(
+                f"{cache} selected {key}={path or '(not found)'}. "
+                f"Preflight selected {expected[key]}."
+            )
+    validate_pair(distro, ros_root, selected)
+    print(f"Windows OpenSSL build cache matches the {distro} preflight selection.")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check OpenSSL before building the Windows Unity asset.")
-    parser.add_argument("--ros-distro", choices=OPENSSL_ABI, required=True)
+    parser = argparse.ArgumentParser(description="Check Windows OpenSSL DLL selection before and after a build.")
+    parser.add_argument("--ros-distro", choices=OPENSSL_DLL_SUFFIX, required=True)
     parser.add_argument("--ros2-root", type=pathlib.Path, required=True)
     parser.add_argument("--build-base", type=pathlib.Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--record-selection", type=pathlib.Path)
+    mode.add_argument("--verify-selection", type=pathlib.Path)
     args = parser.parse_args()
+    stage = "build cache check" if args.verify_selection else "preflight"
     try:
-        validate_openssl(args.ros_distro, args.ros2_root, args.build_base)
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-        print(f"Windows OpenSSL preflight failed: {error}", file=sys.stderr)
+        if args.verify_selection:
+            verify_build_cache(args.ros_distro, args.ros2_root, args.build_base, args.verify_selection)
+        else:
+            pair = validate_openssl(args.ros_distro, args.ros2_root, args.build_base)
+            if args.record_selection:
+                payload = {key: str(path) for key, path in pair.items()}
+                args.record_selection.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except (OSError, RuntimeError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+        print(f"Windows OpenSSL {stage} failed: {error}", file=sys.stderr)
         return 1
     return 0
 

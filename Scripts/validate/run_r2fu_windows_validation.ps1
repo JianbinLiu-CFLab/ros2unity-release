@@ -912,15 +912,17 @@ try {
     }
 
     if (-not $SkipBuild) {
+        $opensslSelection = Join-Path -Path $reportRoot -ChildPath "openssl-$RosDistro-$runId-$PID.json"
+        $opensslArgs = @(
+            $opensslPreflightScript,
+            "--ros-distro", $RosDistro,
+            "--ros2-root", $ros2Root,
+            "--build-base", $mappedBuildBase
+        )
         Invoke-RosCommand `
             -Name "Windows OpenSSL preflight" `
             -WorkingDirectory $workspaceRoot `
-            -Command @(
-                "python", $opensslPreflightScript,
-                "--ros-distro", $RosDistro,
-                "--ros2-root", $ros2Root,
-                "--build-base", $mappedBuildBase
-            )
+            -Command (@("python") + $opensslArgs + @("--record-selection", $opensslSelection))
 
         Invoke-RosCommand `
             -Name "ros2cs dependency import" `
@@ -950,6 +952,11 @@ try {
             $buildArgs += "-console_direct"
         }
         Invoke-RosCommand -Name "r2fu standalone build" -WorkingDirectory $mappedR2fuRoot -Command $buildArgs
+        Invoke-LoggedCommand `
+            -Name "Windows OpenSSL build cache check" `
+            -WorkingDirectory $workspaceRoot `
+            -Executable (Resolve-RequiredCommand -Name "python" -Hint "Install Python or run from a terminal where Python is on PATH.") `
+            -Arguments ($opensslArgs + @("--verify-selection", $opensslSelection))
     }
 
     Invoke-R2fuNativePluginCompileSurface

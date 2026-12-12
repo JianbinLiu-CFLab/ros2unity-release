@@ -4,9 +4,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/windows-openssl-preflight.yml
-      - Scripts/validate/run_r2fu_windows_validation.ps1
-      - Scripts/validate/validate_r2fu_windows_openssl.py
-      - Scripts/tests/validate/test_validate_r2fu_windows_openssl.py
+      - Scripts/validate/**
+      - Scripts/tests/validate/**
+      - Scripts/env/Enter-Ros2*Env.py
 
 permissions:
   contents: read
@@ -18,7 +18,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Test the CMake OpenSSL preflight
+      - name: Check out the R2FU build fixture
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: JianbinLiu-CFLab/ros2-for-unity
+          ref: dd3a593ab10cc446bd7f567c1b724cfabdf46c53
+          path: third-party/ros2-for-unity
+          persist-credentials: false
+      - name: Test Windows validation
         run: |
           Get-Command cmake,ninja -CommandType Application -ErrorAction Stop
-          python -B -m unittest discover -s Scripts/tests -t Scripts -p test_validate_r2fu_windows_openssl.py -v
+          New-Item -ItemType Directory -Force -Path 'third-party/ros2cs','ros2-windows/ros2_jazzy' | Out-Null
+          python -B -m unittest discover -s Scripts/tests/validate -t Scripts -v
