@@ -9,9 +9,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $repoRoot = (Resolve-Path -LiteralPath $WorkspaceRoot).Path
-if ((git -C $repoRoot rev-parse --show-toplevel).Replace('/', '\') -ne $repoRoot) {
+$gitRoot = git -C $repoRoot rev-parse --show-toplevel
+if ($LASTEXITCODE -ne 0 -or -not $gitRoot -or $gitRoot.Replace('/', '\') -ne $repoRoot) {
     throw "Use the release repository root as WorkspaceRoot."
 }
 $directory = Join-Path $repoRoot 'OpenSSH'
@@ -19,12 +19,18 @@ $key = Join-Path $directory 'release-builder-key'
 $public = "$key.pub"
 $allowedSigners = Join-Path $directory 'allowed_signers'
 $tracked = @(git -C $repoRoot ls-files -- OpenSSH)
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not inspect signing paths in the Git index."
+}
 if ($tracked | Where-Object { $_ -cne 'OpenSSH/README.md' }) {
     throw "Only OpenSSH/README.md may be tracked."
 }
-git -C $repoRoot check-ignore -q -- OpenSSH/release-builder-key
-git -C $repoRoot check-ignore -q -- OpenSSH/release-builder-key.pub
-git -C $repoRoot check-ignore -q -- OpenSSH/allowed_signers
+foreach ($ignoredPath in @('OpenSSH/release-builder-key', 'OpenSSH/release-builder-key.pub', 'OpenSSH/allowed_signers')) {
+    git -C $repoRoot check-ignore -q -- $ignoredPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "$ignoredPath must be ignored by Git."
+    }
+}
 
 $sshKeygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
 if (-not (Test-Path -LiteralPath $sshKeygen -PathType Leaf)) {
@@ -60,11 +66,27 @@ if (-not (Test-Path -LiteralPath $key) -and -not (Test-Path -LiteralPath $public
     if (Test-Path -LiteralPath $allowedSigners) {
         throw "A trust file already exists. Restore its enrolled signing key."
     }
-    & $sshKeygen -q -t ed25519 -N '' -C 'r2fu-release-builder' -f $key
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($sshKeygen)
+    $startInfo.UseShellExecute = $false
+    foreach ($argument in @('-q', '-t', 'ed25519', '-N', '', '-C', 'r2fu-release-builder', '-f', $key)) {
+        $startInfo.ArgumentList.Add($argument)
+    }
+    $keygenProcess = [System.Diagnostics.Process]::Start($startInfo)
+    try {
+        $keygenProcess.WaitForExit()
+        if ($keygenProcess.ExitCode -ne 0) {
+            throw "OpenSSH key generation failed with exit code $($keygenProcess.ExitCode)."
+        }
+    } finally {
+        $keygenProcess.Dispose()
+    }
 }
 Protect-SigningPath $key
 Protect-SigningPath $public
 $derivedKey = (& $sshKeygen -y -f $key) -replace '^(\S+\s+\S+).*$', '$1'
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not derive the signing public key."
+}
 $storedKey = (Get-Content -Raw -LiteralPath $public).Trim() -replace '^(\S+\s+\S+).*$', '$1'
 if ($derivedKey -cne $storedKey) {
     throw "The signing public key does not correspond to the private key."
@@ -86,5 +108,8 @@ if ($Attestation) {
         throw "The detached signature already exists."
     }
     & $sshKeygen -Y sign -f $key -n ros2unity-release $payload
+    if ($LASTEXITCODE -ne 0) {
+        throw "OpenSSH attestation signing failed with exit code $LASTEXITCODE."
+    }
 }
 Write-Output "Allowed signers: $allowedSigners"

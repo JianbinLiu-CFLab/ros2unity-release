@@ -341,6 +341,57 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
                            encoding="utf-8")
         return artifacts, attestation, [*args, "--attestation", str(attestation), "--allowed-signers", str(signers)]
 
+    @unittest.skipUnless(
+        os.name == "nt" and all(shutil.which(tool) for tool in ("pwsh", "ssh-keygen", "git")),
+        "Windows, PowerShell, OpenSSH and Git are required to test signer setup",
+    )
+    def test_signer_initializes_in_legacy_argument_mode(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            workspace = root / "release builder"
+            subprocess.run(["git", "init", "-q", str(workspace)], check=True, capture_output=True)
+
+            artifacts = root / "artifacts"
+            self.write_all_artifacts(module, artifacts)
+            write_release_artifact(
+                module, artifacts, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
+                release_tag=self.release_tag, ros2cs_sha=self.ros2cs_sha,
+                ros2_for_unity_sha=self.ros2_for_unity_sha,
+            )
+            attestation = root / "release attestation.json"
+            args = [
+                "--artifact-root", str(artifacts), "--release-tag", self.release_tag,
+                "--repo", "owner/repo", "--include-jazzy-wsl2",
+            ]
+            self.assertEqual(module.main([*args, "--write-attestation", str(attestation)]), 0)
+
+            launcher = root / "run signer.ps1"
+            launcher.write_text(
+                "param($Signer, $Workspace, $Attestation)\n"
+                "$PSNativeCommandArgumentPassing = 'Legacy'\n"
+                "$PSNativeCommandUseErrorActionPreference = $false\n"
+                "& $Signer -WorkspaceRoot $Workspace -Attestation $Attestation\n",
+                encoding="utf-8",
+            )
+            command = [
+                "pwsh", "-NoProfile", "-NonInteractive", "-File", str(launcher),
+                str(SCRIPT_PATH.with_name("Initialize-R2fuReleaseSigner.ps1")), str(workspace), str(attestation),
+            ]
+            capture = dict(capture_output=True, encoding="utf-8", errors="replace", timeout=45)
+            rejected = subprocess.run(command, **capture)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("OpenSSH/release-builder-key must be ignored by Git", rejected.stderr)
+            self.assertFalse((workspace / "OpenSSH").exists())
+
+            (workspace / ".gitignore").write_text("/OpenSSH/*\n", encoding="utf-8")
+            completed = subprocess.run(command, **capture)
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            signers = workspace / "OpenSSH" / "allowed_signers"
+            self.assertEqual(module.main([
+                *args, "--attestation", str(attestation), "--allowed-signers", str(signers), "--dry-run",
+            ]), 0)
+
     @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required to test signing")
     def test_attestation_covers_the_zip_and_its_sidecars(self):
         module = load_module()
