@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -246,12 +245,18 @@ class VersionSyncWriteTests(unittest.TestCase):
             self.create_workspace(root)
             last = root / "third-party" / "ros2-for-unity" / "README-WINDOWS.md"
             before = self.snapshot(root)
-            os.chmod(last, stat.S_IREAD)
-            try:
-                with self.assertRaises(PermissionError):
-                    self.new_sync(root, dry_run=False).run()
-            finally:
-                os.chmod(last, stat.S_IREAD | stat.S_IWRITE)
+            sync = self.new_sync(root, dry_run=False)
+            open_checked = sync.open_checked
+
+            # Injected rather than chmod, which does not stop a privileged user from opening the file.
+            def deny_writing_last(path: Path, flags: int) -> int:
+                if path == last and flags & os.O_RDWR:
+                    raise PermissionError("simulated unwritable target")
+                return open_checked(path, flags)
+
+            sync.open_checked = deny_writing_last
+            with self.assertRaisesRegex(PermissionError, "simulated unwritable target"):
+                sync.run()
             self.assertEqual(before, self.snapshot(root))
 
     def test_failed_write_restores_the_files_already_written(self) -> None:
