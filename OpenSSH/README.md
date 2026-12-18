@@ -31,3 +31,18 @@ Pass the attestation, its detached signature, and the trusted allowed-signers
 file to the publisher. See [Release Publishing](../Scripts/README.md#release-publishing)
 for the dry-run and publication commands. Use a separately provisioned
 allowed-signers file when publishing from another machine.
+
+## Trust boundary
+
+Building a release runs the scripts and build hooks of the selected ros2cs and
+ros2-for-unity revisions (`get_repos.ps1`, `build.ps1`, `build.sh`, CMake and
+colcon) as the current Windows user. That user can read the passphrase-free
+signing key and use the authenticated `gh` session. The tag, clean-tree, pin,
+attestation and digest checks prove which bytes were built and published. They
+do not isolate the code that runs during the build.
+
+Build only revisions whose changes the release owner has reviewed. If other
+people can get changes into a release revision, build in a disposable account,
+VM or container that holds neither the key nor GitHub credentials, and sign and
+publish from a separate account that only receives the finished ZIPs and
+manifests.

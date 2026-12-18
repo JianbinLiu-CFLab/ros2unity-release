@@ -16,7 +16,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,9 +92,25 @@ class VersionSync:
             path.write_text(content, encoding="utf-8", newline="\n")
 
     def require_file(self, path: Path) -> None:
-        """Fail early when an expected repository file is missing."""
-        if not path.exists():
-            raise FileNotFoundError(f"Missing expected file: {self.rel(path)}")
+        """Require a regular file reached without links below its repository root.
+
+        The checkouts can contain links that Git materializes, and reads and writes follow them,
+        so a link anywhere below the repository root could redirect an edit outside it.
+        """
+        root = self.ros2cs_root if path.is_relative_to(self.ros2cs_root) else self.r2fu_root
+        current = root
+        info = None
+        for part in path.relative_to(root).parts:
+            current = current / part
+            try:
+                info = os.lstat(current)
+            except FileNotFoundError:
+                raise FileNotFoundError(f"Missing expected file: {self.rel(path)}") from None
+            reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if stat.S_ISLNK(info.st_mode) or reparse:
+                raise ValueError(f"Refusing to follow a link at {self.rel(current)}")
+        if info is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Expected a regular file with one link: {self.rel(path)}")
 
     def replace_exact(self, text: str, old: str, new: str, path: Path, label: str) -> str:
         """Replace at least one exact string, failing when the old value is absent."""
