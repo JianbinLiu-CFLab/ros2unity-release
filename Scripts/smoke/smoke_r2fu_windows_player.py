@@ -204,7 +204,7 @@ def find_unity_editor(
     """
     candidates: list[Path] = []
     if hub_root.exists():
-        for unity in hub_root.glob(r"*\Editor\Unity.exe"):
+        for unity in hub_root.glob("*/Editor/Unity.exe"):
             engine = unity.parent / "Data" / "PlaybackEngines" / PLAYBACK_ENGINES[target]
             if not (engine / "Variations" / scripting_backend).is_dir():
                 continue
