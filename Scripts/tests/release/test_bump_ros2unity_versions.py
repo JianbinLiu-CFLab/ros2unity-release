@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -108,6 +110,119 @@ class VersionSyncStableTagTests(unittest.TestCase):
             self.assertIn("v0.8.0", (r2fu / "README.md").read_text(encoding="utf-8"))
             self.assertIn("v0.8.0", (r2fu / "README-WINDOWS.md").read_text(encoding="utf-8"))
             self.assertIn(self.new_sha, (r2fu / "ros2cs.repos").read_text(encoding="utf-8"))
+            self.assertEqual(5, len(sync.changes))
+
+
+class VersionSyncLinkTests(unittest.TestCase):
+    """Verify edits never leave a checkout through links that Git can materialize."""
+
+    old_sha = VersionSyncStableTagTests.old_sha
+    new_sha = VersionSyncStableTagTests.new_sha
+    create_workspace = VersionSyncStableTagTests.create_workspace
+    new_sync = VersionSyncStableTagTests.new_sync
+    outside_text = '{ "releaseTag": "v0.7.0" }\n'
+
+    def replace_with_link(self, root: Path, create_link) -> Path:
+        """Replace ros2cs README-WINDOWS.md with a link to a file outside the checkout."""
+        outside = root / "outside.json"
+        outside.write_text(self.outside_text, encoding="utf-8")
+        readme = root / "third-party" / "ros2cs" / "README-WINDOWS.md"
+        readme.unlink()
+        create_link(outside, readme)
+        return outside
+
+    def assert_rejected(self, root: Path, outside: Path) -> None:
+        """The run must fail before writing anything: the outside file and every checkout file stay unchanged."""
+        checkouts = root / "third-party"
+        before = {path: path.read_bytes() for path in checkouts.rglob("*") if path.is_file()}
+        sync = self.new_sync(root, dry_run=False)
+        with self.assertRaises(ValueError):
+            sync.run()
+        self.assertEqual(self.outside_text, outside.read_text(encoding="utf-8"))
+        self.assertEqual(before, {path: path.read_bytes() for path in checkouts.rglob("*") if path.is_file()})
+
+    def test_symbolic_link_is_not_followed(self) -> None:
+        """A symbolic link at an edited path is rejected."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+
+            def symlink(target: Path, link: Path) -> None:
+                try:
+                    link.symlink_to(target)
+                except OSError as error:
+                    self.skipTest(f"Symbolic links are not available: {error}")
+
+            self.assert_rejected(root, self.replace_with_link(root, symlink))
+
+    def test_hard_link_is_rejected(self) -> None:
+        """A hard link at an edited path is rejected."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            self.assert_rejected(root, self.replace_with_link(root, lambda target, link: link.hardlink_to(target)))
+
+    def test_link_swapped_in_after_the_check_is_not_followed(self) -> None:
+        """A file replaced by a link between the check and the open is rejected."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            outside = root / "outside.json"
+            outside.write_text(self.outside_text, encoding="utf-8")
+            readme = root / "third-party" / "ros2cs" / "README-WINDOWS.md"
+            sync = self.new_sync(root, dry_run=False)
+            checked = sync.require_file
+
+            def check_then_swap(path: Path):
+                info = checked(path)
+                readme.unlink()
+                try:
+                    readme.symlink_to(outside)
+                except OSError as error:
+                    self.skipTest(f"Symbolic links are not available: {error}")
+                return info
+
+            # Swap between the path check and os.open, so only the handle identity check can catch it.
+            sync.require_file = check_then_swap
+            with self.assertRaisesRegex(ValueError, "changed while it was opened"):
+                sync.open_checked(readme, os.O_RDWR)
+            self.assertEqual(self.outside_text, outside.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(sys.platform == "win32", "Junctions are Windows-only")
+    def test_junction_at_the_checkout_root_is_rejected(self) -> None:
+        """A checkout root that is itself a junction is rejected."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            ros2cs = root / "third-party" / "ros2cs"
+            elsewhere = root / "elsewhere"
+            ros2cs.rename(elsewhere)
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(ros2cs), str(elsewhere)], check=True, capture_output=True)
+            before = (elsewhere / "README-WINDOWS.md").read_text(encoding="utf-8")
+
+            sync = self.new_sync(root, dry_run=False)
+
+            with self.assertRaises(ValueError):
+                sync.run()
+            self.assertEqual(before, (elsewhere / "README-WINDOWS.md").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(sys.platform == "win32", "Junctions are Windows-only")
+    def test_junction_above_the_checkouts_is_allowed(self) -> None:
+        """Release snapshots reach the checkouts through a third-party junction."""
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            self.create_workspace(source)
+            root = Path(directory) / "snapshot"
+            root.mkdir()
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(root / "third-party"), str(source / "third-party")],
+                check=True,
+                capture_output=True,
+            )
+
+            sync = self.new_sync(root, dry_run=True)
+
+            self.assertEqual(MODULE.EXIT_SUCCESS, sync.run())
             self.assertEqual(5, len(sync.changes))
 
 
