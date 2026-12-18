@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -224,6 +225,55 @@ class VersionSyncLinkTests(unittest.TestCase):
 
             self.assertEqual(MODULE.EXIT_SUCCESS, sync.run())
             self.assertEqual(5, len(sync.changes))
+
+
+class VersionSyncWriteTests(unittest.TestCase):
+    """Verify a failed write phase leaves every target unchanged."""
+
+    old_sha = VersionSyncStableTagTests.old_sha
+    new_sha = VersionSyncStableTagTests.new_sha
+    create_workspace = VersionSyncStableTagTests.create_workspace
+    new_sync = VersionSyncStableTagTests.new_sync
+
+    def snapshot(self, root: Path) -> dict:
+        """Return the bytes of every checkout file."""
+        return {path: path.read_bytes() for path in (root / "third-party").rglob("*") if path.is_file()}
+
+    def test_unwritable_last_target_changes_no_file(self) -> None:
+        """A target that cannot be opened for writing aborts before the first write."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            last = root / "third-party" / "ros2-for-unity" / "README-WINDOWS.md"
+            before = self.snapshot(root)
+            os.chmod(last, stat.S_IREAD)
+            try:
+                with self.assertRaises(PermissionError):
+                    self.new_sync(root, dry_run=False).run()
+            finally:
+                os.chmod(last, stat.S_IREAD | stat.S_IWRITE)
+            self.assertEqual(before, self.snapshot(root))
+
+    def test_failed_write_restores_the_files_already_written(self) -> None:
+        """A write that fails partway restores the earlier targets."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            before = self.snapshot(root)
+            replace = MODULE.VersionSync.replace_contents
+            calls = []
+
+            def fail_third_write(file, data: bytes) -> None:
+                calls.append(data)
+                if len(calls) == 3:
+                    raise OSError("simulated write failure")
+                replace(file, data)
+
+            sync = self.new_sync(root, dry_run=False)
+            sync.replace_contents = fail_third_write
+            with self.assertRaisesRegex(OSError, "simulated write failure"):
+                sync.run()
+            self.assertEqual(before, self.snapshot(root))
 
 
 if __name__ == "__main__":
