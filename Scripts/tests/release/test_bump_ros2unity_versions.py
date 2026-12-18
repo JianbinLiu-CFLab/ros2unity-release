@@ -158,6 +158,50 @@ class VersionSyncLinkTests(unittest.TestCase):
             self.create_workspace(root)
             self.assert_rejected(root, self.replace_with_link(root, lambda target, link: link.hardlink_to(target)))
 
+    def test_link_swapped_in_after_the_check_is_not_followed(self) -> None:
+        """A file replaced by a link between the check and the open is rejected."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            outside = root / "outside.json"
+            outside.write_text(self.outside_text, encoding="utf-8")
+            readme = root / "third-party" / "ros2cs" / "README-WINDOWS.md"
+            sync = self.new_sync(root, dry_run=False)
+            checked = sync.require_file
+
+            def check_then_swap(path: Path):
+                info = checked(path)
+                if path == readme:
+                    readme.unlink()
+                    try:
+                        readme.symlink_to(outside)
+                    except OSError as error:
+                        self.skipTest(f"Symbolic links are not available: {error}")
+                return info
+
+            sync.require_file = check_then_swap
+            with self.assertRaises(ValueError):
+                sync.run()
+            self.assertEqual(self.outside_text, outside.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(sys.platform == "win32", "Junctions are Windows-only")
+    def test_junction_at_the_checkout_root_is_rejected(self) -> None:
+        """A checkout root that is itself a junction is rejected."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            ros2cs = root / "third-party" / "ros2cs"
+            elsewhere = root / "elsewhere"
+            ros2cs.rename(elsewhere)
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(ros2cs), str(elsewhere)], check=True, capture_output=True)
+            before = (elsewhere / "README-WINDOWS.md").read_text(encoding="utf-8")
+
+            sync = self.new_sync(root, dry_run=False)
+
+            with self.assertRaises(ValueError):
+                sync.run()
+            self.assertEqual(before, (elsewhere / "README-WINDOWS.md").read_text(encoding="utf-8"))
+
     @unittest.skipUnless(sys.platform == "win32", "Junctions are Windows-only")
     def test_junction_above_the_checkouts_is_allowed(self) -> None:
         """Release snapshots reach the checkouts through a third-party junction."""

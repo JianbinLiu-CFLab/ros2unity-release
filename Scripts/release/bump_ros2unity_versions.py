@@ -79,8 +79,9 @@ class VersionSync:
         return path.relative_to(self.workspace_root).as_posix()
 
     def read(self, path: Path) -> str:
-        """Read a UTF-8 text file."""
-        return path.read_text(encoding="utf-8")
+        """Read a checked UTF-8 text file."""
+        with open(self.open_checked(path, os.O_RDONLY), encoding="utf-8") as file:
+            return file.read()
 
     def write_if_changed(self, path: Path, content: str, action: str) -> None:
         """Record and optionally write a file when content changes."""
@@ -89,19 +90,22 @@ class VersionSync:
             return
         self.changes.append(PlannedChange(path, action))
         if not self.dry_run:
-            path.write_text(content, encoding="utf-8", newline="\n")
+            # Truncate only after the opened file is verified, never at open time.
+            with open(self.open_checked(path, os.O_RDWR), "r+", encoding="utf-8", newline="\n") as file:
+                file.write(content)
+                file.truncate()
 
-    def require_file(self, path: Path) -> None:
-        """Require a regular file reached without links below its repository root.
+    def require_file(self, path: Path) -> os.stat_result:
+        """Require a regular file reached without links from its repository root.
 
         The checkouts can contain links that Git materializes, and reads and writes follow them,
-        so a link anywhere below the repository root could redirect an edit outside it.
+        so a link at the repository root or below it could redirect an edit outside it.
         """
         root = self.ros2cs_root if path.is_relative_to(self.ros2cs_root) else self.r2fu_root
         current = root
         info = None
-        for part in path.relative_to(root).parts:
-            current = current / part
+        for part in ("",) + path.relative_to(root).parts:
+            current = current / part if part else current
             try:
                 info = os.lstat(current)
             except FileNotFoundError:
@@ -109,8 +113,19 @@ class VersionSync:
             reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             if stat.S_ISLNK(info.st_mode) or reparse:
                 raise ValueError(f"Refusing to follow a link at {self.rel(current)}")
-        if info is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError(f"Expected a regular file with one link: {self.rel(path)}")
+        return info
+
+    def open_checked(self, path: Path, flags: int) -> int:
+        """Open a checked file and verify that the handle refers to the file that was checked."""
+        expected = self.require_file(path)
+        descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0))
+        opened = os.fstat(descriptor)
+        if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+            os.close(descriptor)
+            raise ValueError(f"File changed while it was opened: {self.rel(path)}")
+        return descriptor
 
     def replace_exact(self, text: str, old: str, new: str, path: Path, label: str) -> str:
         """Replace at least one exact string, failing when the old value is absent."""
