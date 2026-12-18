@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -131,7 +132,10 @@ class VersionSyncLinkTests(unittest.TestCase):
         return outside
 
     def assert_rejected(self, root: Path, outside: Path) -> None:
-        """The run must fail before any write and leave the outside file unchanged."""
+        """The run must fail at the linked file and leave the outside file unchanged.
+
+        Files edited before the linked one may already be updated; the edits are not transactional.
+        """
         sync = self.new_sync(root, dry_run=False)
         with self.assertRaises(ValueError):
             sync.run()
@@ -171,17 +175,17 @@ class VersionSyncLinkTests(unittest.TestCase):
 
             def check_then_swap(path: Path):
                 info = checked(path)
-                if path == readme:
-                    readme.unlink()
-                    try:
-                        readme.symlink_to(outside)
-                    except OSError as error:
-                        self.skipTest(f"Symbolic links are not available: {error}")
+                readme.unlink()
+                try:
+                    readme.symlink_to(outside)
+                except OSError as error:
+                    self.skipTest(f"Symbolic links are not available: {error}")
                 return info
 
+            # Swap between the path check and os.open, so only the handle identity check can catch it.
             sync.require_file = check_then_swap
-            with self.assertRaises(ValueError):
-                sync.run()
+            with self.assertRaisesRegex(ValueError, "changed while it was opened"):
+                sync.open_checked(readme, os.O_RDWR)
             self.assertEqual(self.outside_text, outside.read_text(encoding="utf-8"))
 
     @unittest.skipUnless(sys.platform == "win32", "Junctions are Windows-only")
