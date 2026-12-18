@@ -132,14 +132,14 @@ class VersionSyncLinkTests(unittest.TestCase):
         return outside
 
     def assert_rejected(self, root: Path, outside: Path) -> None:
-        """The run must fail at the linked file and leave the outside file unchanged.
-
-        Files edited before the linked one may already be updated; the edits are not transactional.
-        """
+        """The run must fail before writing anything: the outside file and every checkout file stay unchanged."""
+        checkouts = root / "third-party"
+        before = {path: path.read_bytes() for path in checkouts.rglob("*") if path.is_file()}
         sync = self.new_sync(root, dry_run=False)
         with self.assertRaises(ValueError):
             sync.run()
         self.assertEqual(self.outside_text, outside.read_text(encoding="utf-8"))
+        self.assertEqual(before, {path: path.read_bytes() for path in checkouts.rglob("*") if path.is_file()})
 
     def test_symbolic_link_is_not_followed(self) -> None:
         """A symbolic link at an edited path is rejected."""

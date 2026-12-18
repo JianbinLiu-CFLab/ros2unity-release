@@ -58,6 +58,7 @@ class VersionSync:
         self.ros2cs_sha = ros2cs_sha
         self.dry_run = dry_run
         self.changes: list[PlannedChange] = []
+        self.pending: list[tuple[Path, str]] = []
 
     def source_repo(self, name: str) -> Path:
         """Return the local checkout path, preferring the release workspace layout."""
@@ -84,16 +85,18 @@ class VersionSync:
             return file.read()
 
     def write_if_changed(self, path: Path, content: str, action: str) -> None:
-        """Record and optionally write a file when content changes."""
+        """Record a file update when content changes; run() writes it after every edit is planned."""
         original = self.read(path)
         if original == content:
             return
         self.changes.append(PlannedChange(path, action))
-        if not self.dry_run:
-            # Truncate only after the opened file is verified, never at open time.
-            with open(self.open_checked(path, os.O_RDWR), "r+", encoding="utf-8", newline="\n") as file:
-                file.write(content)
-                file.truncate()
+        self.pending.append((path, content))
+
+    def write(self, path: Path, content: str) -> None:
+        """Write a checked file, truncating only after the opened file is verified."""
+        with open(self.open_checked(path, os.O_RDWR), "r+", encoding="utf-8", newline="\n") as file:
+            file.write(content)
+            file.truncate()
 
     def require_file(self, path: Path) -> os.stat_result:
         """Require a regular file reached without links from its repository root.
@@ -245,6 +248,10 @@ class VersionSync:
         self.update_r2fu_repos_pin()
         self.update_r2fu_readme()
         self.update_r2fu_windows_readme()
+        # Every target is checked and planned above, so a rejected file leaves all of them unchanged.
+        if not self.dry_run:
+            for path, content in self.pending:
+                self.write(path, content)
 
         prefix = "[DRY-RUN]" if self.dry_run else "[bump_ros2unity_versions]"
         if not self.changes:
