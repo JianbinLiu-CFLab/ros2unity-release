@@ -92,11 +92,38 @@ class VersionSync:
         self.changes.append(PlannedChange(path, action))
         self.pending.append((path, content))
 
-    def write(self, path: Path, content: str) -> None:
-        """Write a checked file, truncating only after the opened file is verified."""
-        with open(self.open_checked(path, os.O_RDWR), "r+", encoding="utf-8", newline="\n") as file:
-            file.write(content)
-            file.truncate()
+    def write_pending(self) -> None:
+        """Write every planned update, or none of them.
+
+        All targets are opened and verified before the first write, so an unwritable or swapped
+        target aborts with no file changed. A write that fails later restores the files already
+        written from the bytes read through the same handles.
+        """
+        opened = []
+        try:
+            for path, content in self.pending:
+                file = open(self.open_checked(path, os.O_RDWR), "r+b")
+                opened.append((file, file.read(), content.encode("utf-8")))
+            written = []
+            try:
+                for file, original, data in opened:
+                    written.append((file, original))
+                    self.replace_contents(file, data)
+            except BaseException:
+                for file, original in written:
+                    self.replace_contents(file, original)
+                raise
+        finally:
+            for file, _, _ in opened:
+                file.close()
+
+    @staticmethod
+    def replace_contents(file, data: bytes) -> None:
+        """Replace the whole contents of an open binary file."""
+        file.seek(0)
+        file.write(data)
+        file.truncate()
+        file.flush()
 
     def require_file(self, path: Path) -> os.stat_result:
         """Require a regular file reached without links from its repository root.
@@ -250,8 +277,7 @@ class VersionSync:
         self.update_r2fu_windows_readme()
         # Every target is checked and planned above, so a rejected file leaves all of them unchanged.
         if not self.dry_run:
-            for path, content in self.pending:
-                self.write(path, content)
+            self.write_pending()
 
         prefix = "[DRY-RUN]" if self.dry_run else "[bump_ros2unity_versions]"
         if not self.changes:
